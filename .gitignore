@@ -1,0 +1,5 @@
+remindd
+*.moc
+*.so
+.sources
+test_timeparse
