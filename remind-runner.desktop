@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Reminders
+Comment=Set and list reminders
+Type=Service
+Icon=chronometer-symbolic
+X-KDE-PluginInfo-Name=remind
+X-KDE-PluginInfo-EnabledByDefault=true
+X-Plasma-API=DBus2
+X-Plasma-DBusRunner-Service=io.github.wjtk4444.Remind
+X-Plasma-DBusRunner-Path=/runner
+X-Plasma-Request-Actions-Once=true
+X-Plasma-Runner-Syntaxes=rmd <time> [<name>],rmd
+X-Plasma-Runner-Syntax-Descriptions=Set a reminder,List reminders

@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=io.github.wjtk4444.Remind
+Exec=/bin/false
+SystemdService=remindd.service

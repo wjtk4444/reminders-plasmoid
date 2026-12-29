@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Category": "Date and Time",
+        "Description": "Pending reminders, set from KRunner with rmd",
+        "EnabledByDefault": true,
+        "Icon": "chronometer-symbolic",
+        "Id": "io.github.wjtk4444.remind",
+        "Name": "Reminders",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-DBusActivationService": "io.github.wjtk4444.Remind.Active",
+    "X-Plasma-NotificationArea": "true",
+    "X-Plasma-NotificationAreaCategory": "ApplicationStatus"
+}

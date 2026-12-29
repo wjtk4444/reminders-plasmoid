@@ -1,0 +1,821 @@
+// Reminder daemon. Keeps the reminders on disk, shows them as notifications,
+// answers KRunner ("rmd 10 tea") and serves the list to the Plasma widget.
+
+#include "timeparse.hpp"
+
+#include <QCoreApplication>
+#include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusServiceWatcher>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMap>
+#include <QSaveFile>
+#include <QSettings>
+#include <QSocketNotifier>
+#include <QStandardPaths>
+
+#include <cerrno>
+#include <cstring>
+#include <sys/timerfd.h>
+#include <unistd.h>
+
+const QString busName = "io.github.wjtk4444.Remind";
+// Owned only while there are reminders: the system tray loads the widget when
+// it appears and unloads it when it goes away.
+const QString activeBusName = busName + ".Active";
+const QString notifyName = "org.freedesktop.Notifications";
+const QString notifyPath = "/org/freedesktop/Notifications";
+const QString iconName = "chronometer-symbolic";
+constexpr int maxPostponeMinutes = 24 * 60;
+
+// Settings live in ~/.config/remindrc
+namespace settings
+{
+
+const QString configDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+
+// The setters return an error, empty on success.
+QString write(const QString &key, const QVariant &value)
+{
+    QSettings file(configDir + "/remindrc", QSettings::IniFormat);
+    file.setValue(key, value);
+    file.sync();
+    return file.status() == QSettings::NoError ? QString() : "Could not write " + file.fileName();
+}
+
+// Name from the sound theme or a path to a file.
+QString sound()
+{
+    return QSettings(configDir + "/remindrc", QSettings::IniFormat).value("sound", "alarm-clock-elapsed").toString();
+}
+
+QString setSound(const QString &sound)
+{
+    if (sound.isEmpty()) {
+        return "No sound given";
+    }
+    if (sound.startsWith('/') && !QFileInfo(sound).isFile()) {
+        return "No such file: " + sound;
+    }
+    return write("sound", sound);
+}
+
+// Minutes added by the quick button in the notification.
+int postpone()
+{
+    const int minutes = QSettings(configDir + "/remindrc", QSettings::IniFormat).value("postpone", 3).toInt();
+    return minutes >= 1 && minutes <= maxPostponeMinutes ? minutes : 3;
+}
+
+QString setPostpone(int minutes)
+{
+    if (minutes < 1 || minutes > maxPostponeMinutes) {
+        return QString("Postpone has to be 1 to %1 minutes").arg(maxPostponeMinutes);
+    }
+    return write("postpone", minutes);
+}
+
+// Names Plasma can play: from the chosen sound theme and its fallback.
+QStringList availableSounds()
+{
+    const QString theme = QSettings(configDir + "/kdeglobals", QSettings::IniFormat).value("Sounds/Theme", "ocean").toString();
+    QStringList names;
+    for (const QString &name : {theme, QString("freedesktop")}) {
+        const auto dirs = QStandardPaths::locateAll(QStandardPaths::GenericDataLocation, "sounds/" + name + "/stereo", QStandardPaths::LocateDirectory);
+        for (const QString &dir : dirs) {
+            for (const QFileInfo &file : QDir(dir).entryInfoList({"*.oga", "*.ogg", "*.wav"}, QDir::Files)) {
+                names << file.completeBaseName();
+            }
+        }
+    }
+    names.removeDuplicates();
+    names.sort();
+    return names;
+}
+
+QPair<QString, QVariant> hint(const QString &sound)
+{
+    return {sound.startsWith('/') ? "sound-file" : "sound-name", sound};
+}
+
+} // namespace settings
+
+struct Reminder {
+    int id = 0;
+    QString name;
+    QDateTime due;
+    bool noisy = false;
+    bool fired = false; // its time has come, waiting for an answer
+
+    QString title() const
+    {
+        return name.isEmpty() ? QString("Unnamed") : name;
+    }
+};
+
+class Reminders : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit Reminders(QObject *parent = nullptr)
+        : QObject(parent)
+        , m_path(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/remind/reminders.json")
+    {
+        // The wall clock keeps the timer right across suspend and clock changes.
+        m_timer = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK | TFD_CLOEXEC);
+        if (m_timer < 0) {
+            qFatal("[!] timerfd_create: %s", strerror(errno));
+        }
+        auto *notifier = new QSocketNotifier(m_timer, QSocketNotifier::Read, this);
+        connect(notifier, &QSocketNotifier::activated, this, [this] {
+            quint64 expirations;
+            [[maybe_unused]] const auto size = read(m_timer, &expirations, sizeof expirations);
+            fireDue();
+        });
+    }
+
+    ~Reminders() override
+    {
+        close(m_timer);
+    }
+
+    void start()
+    {
+        load();
+        Q_EMIT changed();
+        fireDue();
+    }
+
+    QList<Reminder> list() const
+    {
+        QList<Reminder> all = m_items.values();
+        std::stable_sort(all.begin(), all.end(), [](const Reminder &a, const Reminder &b) {
+            return a.due < b.due;
+        });
+        return all;
+    }
+
+    std::optional<Reminder> find(int id) const
+    {
+        const auto it = m_items.constFind(id);
+        return it == m_items.cend() ? std::nullopt : std::optional(*it);
+    }
+
+    // The functions below return an error, empty on success.
+
+    QString add(const QString &text)
+    {
+        const auto parsed = timeparse::parse(text);
+        if (!parsed.error.isEmpty()) {
+            return parsed.error;
+        }
+        Reminder item;
+        item.id = m_items.isEmpty() ? 1 : m_items.lastKey() + 1;
+        item.name = parsed.name;
+        item.due = parsed.due;
+        item.noisy = parsed.noisy;
+        return replace(item);
+    }
+
+    QString setTime(int id, const QString &text)
+    {
+        auto item = find(id);
+        if (!item) {
+            return "No such reminder";
+        }
+        const auto parsed = timeparse::parseTimeOnly(text);
+        if (!parsed.error.isEmpty()) {
+            return parsed.error;
+        }
+        item->due = parsed.due;
+        item->noisy = item->noisy || parsed.noisy;
+        item->fired = false;
+        return replace(*item);
+    }
+
+    QString setNoisy(int id, bool noisy)
+    {
+        auto item = find(id);
+        if (!item) {
+            return "No such reminder";
+        }
+        item->noisy = noisy;
+        return replace(*item);
+    }
+
+    QString remove(int id)
+    {
+        auto items = m_items;
+        if (!items.remove(id)) {
+            return "No such reminder";
+        }
+        return commit(items);
+    }
+
+Q_SIGNALS:
+    void changed();
+    void fired(const Reminder &item);
+
+private:
+    QString replace(const Reminder &item)
+    {
+        auto items = m_items;
+        items.insert(item.id, item);
+        return commit(items);
+    }
+
+    // Nothing changes in memory unless it is safely on disk.
+    QString commit(const QMap<int, Reminder> &items)
+    {
+        const QString error = save(items);
+        if (!error.isEmpty()) {
+            qWarning("[!] Could not save the reminders: %s", qPrintable(error));
+            return "Could not save the reminders: " + error;
+        }
+        m_items = items;
+        schedule();
+        Q_EMIT changed();
+        return {};
+    }
+
+    void load()
+    {
+        QFile file(m_path);
+        if (!file.exists()) {
+            return;
+        }
+        QJsonDocument document;
+        if (file.open(QIODevice::ReadOnly)) {
+            document = QJsonDocument::fromJson(file.readAll());
+            file.close();
+        }
+        if (!document.isArray()) {
+            const QString backup = m_path + "." + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".bak";
+            qWarning("[!] Unreadable reminder file, moving it to %s", qPrintable(backup));
+            QFile::rename(m_path, backup);
+            return;
+        }
+        const QJsonArray array = document.array();
+        for (const auto &value : array) {
+            const QJsonObject object = value.toObject();
+            Reminder item;
+            item.id = object["id"].toInt();
+            item.name = object["name"].toString();
+            item.due = QDateTime::fromMSecsSinceEpoch(object["due"].toInteger());
+            item.noisy = object["noisy"].toBool();
+            item.fired = object["fired"].toBool();
+            if (item.id > 0 && object["due"].toInteger() > 0) {
+                m_items.insert(item.id, item);
+            }
+        }
+    }
+
+    QString save(const QMap<int, Reminder> &items) const
+    {
+        QJsonArray array;
+        for (const Reminder &item : items) {
+            array.append(QJsonObject{
+                {"id", item.id},
+                {"name", item.name},
+                {"due", item.due.toMSecsSinceEpoch()},
+                {"noisy", item.noisy},
+                {"fired", item.fired},
+            });
+        }
+        QDir().mkpath(QFileInfo(m_path).path());
+        QSaveFile file(m_path);
+        if (!file.open(QIODevice::WriteOnly)) {
+            return file.errorString();
+        }
+        file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+        file.write(QJsonDocument(array).toJson());
+        if (!file.flush() || fsync(file.handle()) != 0 || !file.commit()) {
+            return file.errorString();
+        }
+        return {};
+    }
+
+    void schedule()
+    {
+        qint64 next = 0;
+        for (const Reminder &item : std::as_const(m_items)) {
+            const qint64 due = item.due.toMSecsSinceEpoch();
+            if (!item.fired && (next == 0 || due < next)) {
+                next = due;
+            }
+        }
+        // All zeros disarm the timer. A time in the past fires at once.
+        itimerspec spec{};
+        spec.it_value.tv_sec = next / 1000;
+        spec.it_value.tv_nsec = next % 1000 * 1000000;
+        if (timerfd_settime(m_timer, TFD_TIMER_ABSTIME, &spec, nullptr) != 0) {
+            qWarning("[!] timerfd_settime: %s", strerror(errno));
+        }
+    }
+
+    void fireDue()
+    {
+        const auto now = QDateTime::currentDateTime();
+        QList<Reminder> due;
+        for (Reminder &item : m_items) {
+            if (!item.fired && item.due <= now) {
+                item.fired = true;
+                due.append(item);
+            }
+        }
+        if (!due.isEmpty()) {
+            // Shown even if this fails. After a restart it would be shown again.
+            const QString error = save(m_items);
+            if (!error.isEmpty()) {
+                qWarning("[!] Could not save the reminders: %s", qPrintable(error));
+            }
+            Q_EMIT changed();
+            for (const Reminder &item : std::as_const(due)) {
+                Q_EMIT fired(item);
+            }
+        }
+        schedule();
+    }
+
+    QString m_path;
+    QMap<int, Reminder> m_items;
+    int m_timer = -1;
+};
+
+// One notification per fired reminder, on screen until it is answered.
+class Notifier : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit Notifier(Reminders &reminders)
+        : m_reminders(reminders)
+    {
+        auto bus = QDBusConnection::sessionBus();
+        bus.connect(notifyName, notifyPath, notifyName, "ActionInvoked", this, SLOT(onAction(uint, QString)));
+        bus.connect(notifyName, notifyPath, notifyName, "NotificationReplied", this, SLOT(onReply(uint, QString)));
+        bus.connect(notifyName, notifyPath, notifyName, "NotificationClosed", this, SLOT(onClosed(uint, uint)));
+
+        // A new server (login, plasmashell restart) knows nothing about the old
+        // notifications: show them again.
+        auto *watcher = new QDBusServiceWatcher(notifyName, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
+        connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this](const QString &, const QString &, const QString &owner) {
+            m_shown.clear();
+            m_pending.clear();
+            ++m_session;
+            if (!owner.isEmpty()) {
+                showAll();
+            }
+        });
+        connect(&m_reminders, &Reminders::fired, this, [this](const Reminder &item) {
+            show(item);
+        });
+        connect(&m_reminders, &Reminders::changed, this, &Notifier::closeAnswered);
+    }
+
+    void showAll()
+    {
+        for (const Reminder &item : m_reminders.list()) {
+            if (item.fired) {
+                show(item);
+            }
+        }
+    }
+
+private Q_SLOTS:
+    void onAction(uint notification, const QString &action)
+    {
+        if (!m_shown.contains(notification)) {
+            return;
+        }
+        if (action == "quick") {
+            // The number from the button: the setting may have changed since.
+            postpone(notification, QString("%1m").arg(m_quickMinutes.value(m_shown.value(notification), settings::postpone())));
+        } else if (action == "close") {
+            m_reminders.remove(m_shown.value(notification));
+        }
+    }
+
+    void onReply(uint notification, const QString &text)
+    {
+        if (m_shown.contains(notification)) {
+            postpone(notification, text);
+        }
+    }
+
+    void onClosed(uint notification, uint reason)
+    {
+        constexpr uint dismissedByUser = 2;
+        const auto it = m_shown.constFind(notification);
+        if (it == m_shown.cend()) {
+            return;
+        }
+        const int id = *it;
+        m_shown.erase(it);
+        // Closed for any other reason, it stays in the widget as overdue.
+        if (reason == dismissedByUser) {
+            m_reminders.remove(id);
+        }
+    }
+
+private:
+    void postpone(uint notification, const QString &text)
+    {
+        const int id = m_shown.take(notification);
+        const QString error = m_reminders.setTime(id, text);
+        close(notification);
+        if (!error.isEmpty()) {
+            if (const auto item = m_reminders.find(id)) {
+                show(*item, error + ". Try 15m, 18:30 or tomorrow 9:00");
+            }
+        }
+    }
+
+    void show(const Reminder &item, const QString &error = {})
+    {
+        auto bus = QDBusConnection::sessionBus();
+        if (m_pending.contains(item.id) || m_shown.values().contains(item.id) || !bus.interface()->isServiceRegistered(notifyName)) {
+            return;
+        }
+
+        QStringList body;
+        if (!error.isEmpty()) {
+            body << error.toHtmlEscaped();
+        }
+        if (item.due.secsTo(QDateTime::currentDateTime()) >= 60) {
+            body << "Was due " + timeparse::describeDay(item.due);
+        }
+
+        QVariantMap hints{
+            {"urgency", QVariant::fromValue(uchar(2))},
+            {"x-kde-reply-placeholder-text", "15m, 18:30, tomorrow 9:00"},
+            {"x-kde-reply-submit-button-text", "Postpone"},
+            {"x-kde-reply-submit-button-icon-name", iconName},
+        };
+        // The error is an answer to the user, no need to ring again.
+        if (item.noisy && error.isEmpty()) {
+            const auto [key, sound] = settings::hint(settings::sound());
+            hints[key] = sound;
+        } else {
+            hints["suppress-sound"] = true;
+        }
+
+        // Plasma always puts the inline reply first.
+        const int minutes = settings::postpone();
+        m_quickMinutes[item.id] = minutes;
+        const QStringList actions{
+            "inline-reply", "Postpone...",
+            "quick", QString("+%1 min").arg(minutes),
+            "close", "Close",
+        };
+
+        auto call = QDBusMessage::createMethodCall(notifyName, notifyPath, notifyName, "Notify");
+        call << "Remind" << 0u << iconName << item.title() << body.join('\n') << actions << hints << 0;
+        m_pending.insert(item.id);
+        const int session = m_session;
+        const int id = item.id;
+        auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(call), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, id, session] {
+            watcher->deleteLater();
+            const QDBusPendingReply<uint> reply = *watcher;
+            if (session != m_session) {
+                return; // sent to a server that is gone
+            }
+            m_pending.remove(id);
+            if (reply.isError()) {
+                qWarning("[!] Could not show a notification: %s", qPrintable(reply.error().message()));
+                return;
+            }
+            m_shown.insert(reply.value(), id);
+            closeAnswered(); // it may have been answered in the widget meanwhile
+        });
+    }
+
+    void close(uint notification)
+    {
+        auto call = QDBusMessage::createMethodCall(notifyName, notifyPath, notifyName, "CloseNotification");
+        call << notification;
+        QDBusConnection::sessionBus().call(call, QDBus::NoBlock);
+    }
+
+    // Close notifications of reminders moved or deleted in the widget.
+    void closeAnswered()
+    {
+        for (auto it = m_shown.begin(); it != m_shown.end();) {
+            const auto item = m_reminders.find(it.value());
+            if (item && item->fired) {
+                ++it;
+                continue;
+            }
+            close(it.key());
+            it = m_shown.erase(it);
+        }
+    }
+
+    Reminders &m_reminders;
+    QMap<uint, int> m_shown; // notification id -> reminder id
+    QSet<int> m_pending; // reminder ids sent, not confirmed yet
+    QMap<int, int> m_quickMinutes; // reminder id -> minutes on its quick button
+    int m_session = 0;
+};
+
+// Wire types of org.kde.krunner1.
+struct RunnerMatch {
+    QString id;
+    QString text;
+    QString icon;
+    int categoryRelevance = 100;
+    double relevance = 1;
+    QVariantMap properties;
+};
+Q_DECLARE_METATYPE(RunnerMatch)
+
+struct RunnerAction {
+    QString id;
+    QString text;
+    QString icon;
+};
+Q_DECLARE_METATYPE(RunnerAction)
+
+QDBusArgument &operator<<(QDBusArgument &argument, const RunnerMatch &match)
+{
+    argument.beginStructure();
+    argument << match.id << match.text << match.icon << match.categoryRelevance << match.relevance << match.properties;
+    argument.endStructure();
+    return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, RunnerMatch &match)
+{
+    argument.beginStructure();
+    argument >> match.id >> match.text >> match.icon >> match.categoryRelevance >> match.relevance >> match.properties;
+    argument.endStructure();
+    return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const RunnerAction &action)
+{
+    argument.beginStructure();
+    argument << action.id << action.text << action.icon;
+    argument.endStructure();
+    return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, RunnerAction &action)
+{
+    argument.beginStructure();
+    argument >> action.id >> action.text >> action.icon;
+    argument.endStructure();
+    return argument;
+}
+
+class Runner : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.kde.krunner1")
+
+public:
+    explicit Runner(Reminders &reminders)
+        : m_reminders(reminders)
+    {
+    }
+
+public Q_SLOTS:
+    QVariantMap Config()
+    {
+        return {{"TriggerWords", QStringList{"rmd", "remind"}}};
+    }
+
+    QList<RunnerAction> Actions()
+    {
+        return {{"delete", "Delete reminder", "edit-delete"}};
+    }
+
+    QList<RunnerMatch> Match(const QString &query)
+    {
+        static const QRegularExpression trigger(R"(^\s*(?:rmd|remind)(?:\s+(.*))?$)", QRegularExpression::CaseInsensitiveOption);
+        const auto match = trigger.match(query);
+        if (!match.hasMatch()) {
+            return {};
+        }
+
+        const QString text = match.captured(1).trimmed();
+        if (text.isEmpty()) {
+            QList<RunnerMatch> rows{makeRow("hint", "rmd <time> [name]", "10, 1h30m, 15:30, friday 9:00, 23.01 20:00; -n for sound")};
+            const auto now = QDateTime::currentDateTime();
+            for (const Reminder &item : m_reminders.list()) {
+                const QString left = item.fired ? QString("overdue") : timeparse::describeLeft(now.msecsTo(item.due));
+                auto row = makeRow(QString("item:%1").arg(item.id), left + ", " + timeparse::describeDay(item.due, now) + ": " + item.title(), {});
+                row.properties["actions"] = QStringList{"delete"};
+                row.relevance = 0.9 - 0.001 * rows.size();
+                rows.append(row);
+            }
+            return rows;
+        }
+
+        const auto now = QDateTime::currentDateTime();
+        const auto parsed = timeparse::parse(text, now);
+        if (!parsed.error.isEmpty()) {
+            return {makeRow("hint", parsed.error, "Examples: 10, 1h30m, 15:30, friday 9:00, 23.01 20:00")};
+        }
+        // The time comes first: KRunner may cut the text or hide the subtext.
+        QString title = "in " + timeparse::describeLeft(now.msecsTo(parsed.due)) + ", " + timeparse::describeDay(parsed.due, now);
+        if (!parsed.name.isEmpty()) {
+            title += ": " + parsed.name;
+        }
+        return {makeRow("add:" + text, title, parsed.noisy ? "with sound" : "")};
+    }
+
+    void Run(const QString &matchId, const QString &actionId)
+    {
+        if (matchId.startsWith("add:")) {
+            m_reminders.add(matchId.mid(4));
+        } else if (matchId.startsWith("item:") && actionId == "delete") {
+            m_reminders.remove(matchId.mid(5).toInt());
+        }
+    }
+
+    void Teardown()
+    {
+    }
+
+    void SetActivationToken(const QString &)
+    {
+    }
+
+private:
+    static RunnerMatch makeRow(const QString &id, const QString &text, const QString &subtext)
+    {
+        RunnerMatch row;
+        row.id = id;
+        row.text = text;
+        row.icon = iconName;
+        row.properties = {{"subtext", subtext}, {"category", "Reminders"}, {"actions", QStringList{}}};
+        return row;
+    }
+
+    Reminders &m_reminders;
+};
+
+// Interface of the widget. Strings only, to keep its QML side simple.
+class Service : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "io.github.wjtk4444.Remind")
+
+public:
+    explicit Service(Reminders &reminders)
+        : m_reminders(reminders)
+    {
+        connect(&m_reminders, &Reminders::changed, this, [this] {
+            Q_EMIT Changed(List());
+
+            const bool active = !m_reminders.list().isEmpty();
+            if (active != m_active) {
+                auto bus = QDBusConnection::sessionBus();
+                m_active = active ? bus.registerService(activeBusName) : !bus.unregisterService(activeBusName);
+            }
+        });
+    }
+
+public Q_SLOTS:
+    // JSON: [{"id", "name", "due" (unix time in ms), "noisy", "fired"}], soonest first
+    QString List()
+    {
+        QJsonArray array;
+        for (const Reminder &item : m_reminders.list()) {
+            array.append(QJsonObject{
+                {"id", item.id},
+                {"name", item.title()},
+                {"due", item.due.toMSecsSinceEpoch()},
+                {"noisy", item.noisy},
+                {"fired", item.fired},
+            });
+        }
+        return QJsonDocument(array).toJson(QJsonDocument::Compact);
+    }
+
+    // "friday 9:00" -> "friday at 09:00, in 02d 14h", or an error after "!"
+    QString Preview(const QString &time)
+    {
+        const auto now = QDateTime::currentDateTime();
+        const auto parsed = timeparse::parseTimeOnly(time, now);
+        if (!parsed.error.isEmpty()) {
+            return "!" + parsed.error;
+        }
+        return timeparse::describeDay(parsed.due, now) + ", in " + timeparse::describeLeft(now.msecsTo(parsed.due));
+    }
+
+    // These return an error, empty on success.
+    QString Add(const QString &text)
+    {
+        return m_reminders.add(text);
+    }
+
+    QString SetTime(int id, const QString &time)
+    {
+        return m_reminders.setTime(id, time);
+    }
+
+    QString SetNoisy(int id, bool noisy)
+    {
+        return m_reminders.setNoisy(id, noisy);
+    }
+
+    QString Remove(int id)
+    {
+        return m_reminders.remove(id);
+    }
+
+    QString Sound()
+    {
+        return settings::sound();
+    }
+
+    QString SetSound(const QString &sound)
+    {
+        return settings::setSound(sound);
+    }
+
+    // In minutes, as text like everything here
+    QString Postpone()
+    {
+        return QString::number(settings::postpone());
+    }
+
+    QString SetPostpone(const QString &minutes)
+    {
+        return settings::setPostpone(minutes.toInt());
+    }
+
+    // JSON: ["alarm-clock-elapsed", ...]
+    QString Sounds()
+    {
+        return QJsonDocument(QJsonArray::fromStringList(settings::availableSounds())).toJson(QJsonDocument::Compact);
+    }
+
+    // Played by Plasma, the same way as in a real reminder.
+    void TestSound(const QString &sound)
+    {
+        const auto [key, value] = settings::hint(sound);
+        const QVariantMap hints{{key, value}, {"transient", true}};
+        auto call = QDBusMessage::createMethodCall(notifyName, notifyPath, notifyName, "Notify");
+        call << "Remind" << 0u << iconName << "Reminder sound" << QFileInfo(sound).fileName().toHtmlEscaped() << QStringList() << hints << 3000;
+        QDBusConnection::sessionBus().call(call, QDBus::NoBlock);
+    }
+
+Q_SIGNALS:
+    void Changed(const QString &list);
+
+private:
+    Reminders &m_reminders;
+    bool m_active = false;
+};
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+
+    qDBusRegisterMetaType<RunnerMatch>();
+    qDBusRegisterMetaType<QList<RunnerMatch>>();
+    qDBusRegisterMetaType<RunnerAction>();
+    qDBusRegisterMetaType<QList<RunnerAction>>();
+
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        qCritical("[!] No session bus");
+        return 1;
+    }
+
+    Reminders reminders;
+    Notifier notifier(reminders);
+    Runner runner(reminders);
+    Service service(reminders);
+
+    // The name goes last, a call may come as soon as it is taken. It also makes
+    // sure that only one daemon touches the file.
+    if (!bus.registerObject("/runner", &runner, QDBusConnection::ExportAllSlots)
+        || !bus.registerObject("/remind", &service, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals)
+        || !bus.registerService(busName)) {
+        qCritical("[!] Could not register on the bus, is another remindd running?");
+        return 1;
+    }
+
+    reminders.start();
+    notifier.showAll();
+    qInfo("[x] ready");
+    return app.exec();
+}
+
+#include "remindd.moc"

@@ -1,0 +1,31 @@
+# remind
+
+Reminders for Plasma 6: set from KRunner, listed in a system tray widget, shown as notifications.
+
+- `remindd` - systemd user service, keeps the reminders in `~/.local/share/remind/reminders.json`
+- `remind-runner.desktop` - tells KRunner to ask the daemon
+- `plasmoid/` - the tray widget, visible only while there are reminders
+
+## KRunner
+
+`rmd` or `remind`, then the time and an optional name. `rmd` alone lists the reminders.
+
+| Time | Meaning |
+|---|---|
+| `10`, `0.5m`, `3m 20s`, `1d2h`, `2w` | from now, a bare number is minutes |
+| `15:30` | the next 15:30 |
+| `tomorrow 20:00`, `friday 09:00` | day and hour, 09:00 when left out |
+| `23.01 20:00`, `23.01.2028`, `2027-01-23` | date, the next one when there is no year |
+
+`-n` or `--noisy` turns the sound on. The same syntax works when changing the time in the widget and in "Postpone..." in the notification.
+
+Closing a notification with "Close" or X finishes the reminder. It stays on screen until then.
+
+The sound and the quick postpone time are set in the settings of the widget and kept in `~/.config/remindrc`.
+
+## Install
+
+    make && make install
+    systemctl --user restart plasma-plasmashell.service
+
+Needs `qt6-base` and `pkgconf`. `make test` checks the time parser, `make uninstall` keeps the reminders.

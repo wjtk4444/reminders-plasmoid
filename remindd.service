@@ -1,0 +1,12 @@
+[Unit]
+Description=Reminder daemon
+
+[Service]
+Type=dbus
+BusName=io.github.wjtk4444.Remind
+ExecStart=%h/.local/bin/remindd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
