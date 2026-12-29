@@ -213,9 +213,25 @@ struct Reminder {
     bool noisy = false;
     bool fired = false; // its time has come, waiting for an answer
 
-    QString title() const
+    // Repeating timer: "due" is the end of the current round. The next one
+    // starts by itself, only the last one is fired and waits for an answer.
+    qint64 every = 0; // msecs, 0: does not repeat
+    int rounds = 0; // 0: no limit
+    int round = 1; // the current one
+
+    // Stopwatch: counts up from "due", which moves forward by every pause.
+    bool stopwatch = false;
+    qint64 elapsed = -1; // msecs when paused, -1: running
+    QDateTime since; // when it was started or reset
+
+    // "every 5m, 2/4", empty for anything else than a repeating timer
+    QString describeRepeat() const
     {
-        return name.isEmpty() ? QString("Unnamed") : name;
+        if (every == 0) {
+            return {};
+        }
+        const QString count = rounds > 0 ? QString("%1/%2").arg(round).arg(rounds) : QString("round %1").arg(round);
+        return "every " + timeparse::describeInterval(every) + ", " + count;
     }
 };
 
@@ -257,7 +273,11 @@ public:
     {
         QList<Reminder> all = m_items.values();
         std::stable_sort(all.begin(), all.end(), [](const Reminder &a, const Reminder &b) {
-            return a.due < b.due;
+            // Stopwatches go last, in the order they were started.
+            if (a.stopwatch != b.stopwatch) {
+                return b.stopwatch;
+            }
+            return a.stopwatch ? a.since < b.since : a.due < b.due;
         });
         return all;
     }
@@ -281,6 +301,10 @@ public:
         item.name = parsed.name;
         item.due = parsed.due;
         item.noisy = parsed.noisy;
+        item.every = parsed.every;
+        item.rounds = parsed.rounds;
+        item.stopwatch = parsed.stopwatch;
+        item.since = parsed.stopwatch ? parsed.due : QDateTime();
         return replace(item);
     }
 
@@ -290,6 +314,9 @@ public:
         if (!item) {
             return "No such reminder";
         }
+        if (item->stopwatch) {
+            return "A stopwatch has no time to set";
+        }
         const auto parsed = timeparse::parseTimeOnly(text);
         if (!parsed.error.isEmpty()) {
             return parsed.error;
@@ -297,6 +324,39 @@ public:
         item->due = parsed.due;
         item->noisy = item->noisy || parsed.noisy;
         item->fired = false;
+        // A new interval starts from the first round, with the old limit
+        // unless there is a new one.
+        item->rounds = parsed.every == 0 ? 0 : parsed.rounds > 0 ? parsed.rounds : item->rounds;
+        item->every = parsed.every;
+        item->round = 1;
+        return replace(*item);
+    }
+
+    QString setPaused(int id, bool paused)
+    {
+        auto item = find(id);
+        if (!item || !item->stopwatch) {
+            return "No such stopwatch";
+        }
+        const auto now = QDateTime::currentDateTime();
+        if (paused && item->elapsed < 0) {
+            item->elapsed = std::max<qint64>(item->due.msecsTo(now), 0);
+        } else if (!paused && item->elapsed >= 0) {
+            item->due = now.addMSecs(-item->elapsed);
+            item->elapsed = -1;
+        }
+        return replace(*item);
+    }
+
+    // Back to zero. A paused one stays paused.
+    QString reset(int id)
+    {
+        auto item = find(id);
+        if (!item || !item->stopwatch) {
+            return "No such stopwatch";
+        }
+        item->due = item->since = QDateTime::currentDateTime();
+        item->elapsed = item->elapsed < 0 ? -1 : 0;
         return replace(*item);
     }
 
@@ -371,6 +431,12 @@ private:
             item.due = QDateTime::fromMSecsSinceEpoch(object["due"].toInteger());
             item.noisy = object["noisy"].toBool();
             item.fired = object["fired"].toBool();
+            item.every = std::max<qint64>(object["every"].toInteger(), 0);
+            item.rounds = object["rounds"].toInt();
+            item.round = object["round"].toInt(1);
+            item.stopwatch = object["stopwatch"].toBool();
+            item.elapsed = object["elapsed"].toInteger(-1);
+            item.since = QDateTime::fromMSecsSinceEpoch(object["since"].toInteger());
             if (item.id > 0 && object["due"].toInteger() > 0) {
                 m_items.insert(item.id, item);
             }
@@ -381,13 +447,24 @@ private:
     {
         QJsonArray array;
         for (const Reminder &item : items) {
-            array.append(QJsonObject{
+            QJsonObject object{
                 {"id", item.id},
                 {"name", item.name},
                 {"due", item.due.toMSecsSinceEpoch()},
                 {"noisy", item.noisy},
                 {"fired", item.fired},
-            });
+            };
+            if (item.every > 0) {
+                object["every"] = item.every;
+                object["rounds"] = item.rounds;
+                object["round"] = item.round;
+            }
+            if (item.stopwatch) {
+                object["stopwatch"] = true;
+                object["elapsed"] = item.elapsed;
+                object["since"] = item.since.toMSecsSinceEpoch();
+            }
+            array.append(object);
         }
         QDir().mkpath(QFileInfo(m_path).path());
         QSaveFile file(m_path);
@@ -407,7 +484,7 @@ private:
         qint64 next = 0;
         for (const Reminder &item : std::as_const(m_items)) {
             const qint64 due = item.due.toMSecsSinceEpoch();
-            if (!item.fired && (next == 0 || due < next)) {
+            if (!item.fired && !item.stopwatch && (next == 0 || due < next)) {
                 next = due;
             }
         }
@@ -425,10 +502,15 @@ private:
         const auto now = QDateTime::currentDateTime();
         QList<Reminder> due;
         for (Reminder &item : m_items) {
-            if (!item.fired && item.due <= now) {
-                item.fired = true;
-                due.append(item);
+            if (item.fired || item.stopwatch || item.due > now) {
+                continue;
             }
+            if (item.every > 0) {
+                nextRound(item, now);
+            } else {
+                item.fired = true;
+            }
+            due.append(item);
         }
         if (!due.isEmpty()) {
             // Shown even if this fails. After a restart it would be shown again.
@@ -442,6 +524,23 @@ private:
             }
         }
         schedule();
+    }
+
+    // Rounds that ended while the computer was off or asleep count as well.
+    static void nextRound(Reminder &item, const QDateTime &now)
+    {
+        qint64 ended = item.due.msecsTo(now) / item.every + 1;
+        if (item.rounds > 0 && item.round + ended > item.rounds) {
+            item.fired = true;
+            ended = item.rounds - item.round;
+        }
+        item.round += ended;
+        // Whole days keep the hour across a DST change.
+        constexpr qint64 day = 86400000;
+        item.due = item.every % day == 0 ? item.due.addDays(ended * (item.every / day)) : item.due.addMSecs(ended * item.every);
+        if (!item.fired && item.due <= now) {
+            item.due = now.addMSecs(item.every);
+        }
     }
 
     QString m_path;
@@ -549,9 +648,9 @@ public:
         });
     }
 
-    void start(int id)
+    void start(int id, bool once)
     {
-        m_left[id] = settings::repeat() ? settings::repeatTimes() : 1;
+        m_left[id] = settings::repeat() && !once ? settings::repeatTimes() : 1;
         ring();
     }
 
@@ -587,7 +686,8 @@ private:
     QMap<int, int> m_left; // reminder id -> how many times yet, 0: no limit
 };
 
-// One notification per fired reminder, on screen until it is answered.
+// One notification per fired reminder, on screen until it is answered. The one
+// of a repeating timer is replaced when the next round ends.
 class Notifier : public QObject
 {
     Q_OBJECT
@@ -637,8 +737,11 @@ private Q_SLOTS:
         if (action == "quick") {
             // The number from the button: the setting may have changed since.
             postpone(notification, QString("%1m").arg(m_quickMinutes.value(m_shown.value(notification), settings::postpone())));
-        } else if (action == "close" || action == "default") {
+        } else if (action == "stop") {
             m_reminders.remove(m_shown.value(notification));
+        } else if (action == "close" || action == "default") {
+            finish(m_shown.take(notification));
+            close(notification);
         }
     }
 
@@ -661,11 +764,28 @@ private Q_SLOTS:
         m_ringer.stop(id);
         // Closed for any other reason, it stays in the widget as overdue.
         if (reason == dismissedByUser) {
-            m_reminders.remove(id);
+            finish(id);
         }
     }
 
 private:
+    // The user is done with the notification. A repeating timer goes on.
+    void finish(int id)
+    {
+        m_ringer.stop(id);
+        const auto item = m_reminders.find(id);
+        if (item && item->fired) {
+            m_reminders.remove(id);
+        }
+    }
+
+    // Whether the notification of a reminder is still up to date.
+    bool isCurrent(int id) const
+    {
+        const auto item = m_reminders.find(id);
+        return item && (item->fired || (item->every > 0 && item->round == m_round.value(id)));
+    }
+
     void postpone(uint notification, const QString &text)
     {
         const int id = m_shown.take(notification);
@@ -690,7 +810,12 @@ private:
         if (!error.isEmpty()) {
             body << error.toHtmlEscaped();
         }
-        if (item.due.secsTo(QDateTime::currentDateTime()) >= 60) {
+        if (item.every > 0) {
+            // Round 2 is the current one when the end of round 1 is shown.
+            const int ended = item.fired ? item.round : item.round - 1;
+            body << (item.rounds > 0 ? QString("Round %1/%2").arg(ended).arg(item.rounds) : QString("Round %1").arg(ended));
+        }
+        if (item.fired && item.due.secsTo(QDateTime::currentDateTime()) >= 60) {
             body << "Was due " + timeparse::describeDay(item.due);
         }
 
@@ -706,21 +831,25 @@ private:
         // notification itself, it has no button.
         const int minutes = settings::postpone();
         m_quickMinutes[item.id] = minutes;
-        const QStringList actions{
-            "inline-reply", "Postpone...",
-            "quick", QString("+%1 min").arg(minutes),
-            settings::clickToClose() ? "default" : "close", "Close",
-        };
+        QStringList actions;
+        if (item.every == 0) {
+            actions << "inline-reply" << "Postpone..." << "quick" << QString("+%1 min").arg(minutes);
+        } else if (!item.fired) {
+            actions << "stop" << "Stop";
+        }
+        actions << (settings::clickToClose() ? "default" : "close") << "Close";
+        m_round[item.id] = item.round;
 
         auto call = QDBusMessage::createMethodCall(notifyName, notifyPath, notifyName, "Notify");
-        call << "Remind" << 0u << iconName << item.title() << body.join('\n') << actions << hints << 0;
+        call << "Remind" << 0u << iconName << item.name << body.join('\n') << actions << hints << 0;
         m_pending.insert(item.id);
         const int session = m_session;
         const int id = item.id;
         // The error is an answer to the user, no need to ring again.
         const bool ring = item.noisy && error.isEmpty();
+        const bool ringOnce = !item.fired;
         auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(call), this);
-        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, id, session, ring] {
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, id, session, ring, ringOnce] {
             watcher->deleteLater();
             const QDBusPendingReply<uint> reply = *watcher;
             if (session != m_session) {
@@ -729,11 +858,16 @@ private:
             m_pending.remove(id);
             if (reply.isError()) {
                 qWarning("[!] Could not show a notification: %s", qPrintable(reply.error().message()));
+                // Plasma refuses the same text twice in a second, as with two
+                // reminders without a name.
+                if (reply.error().name().endsWith("ExcessNotificationGeneration")) {
+                    QTimer::singleShot(1500, this, &Notifier::showAll);
+                }
                 return;
             }
             m_shown.insert(reply.value(), id);
             if (ring) {
-                m_ringer.start(id);
+                m_ringer.start(id, ringOnce);
             }
             closeAnswered(); // it may have been answered in the widget meanwhile
         });
@@ -751,13 +885,12 @@ private:
     {
         for (const int id : m_ringer.ringing()) {
             const auto item = m_reminders.find(id);
-            if (!item || !item->fired || !item->noisy) {
+            if (!isCurrent(id) || !item->noisy) {
                 m_ringer.stop(id);
             }
         }
         for (auto it = m_shown.begin(); it != m_shown.end();) {
-            const auto item = m_reminders.find(it.value());
-            if (item && item->fired) {
+            if (isCurrent(it.value())) {
                 ++it;
                 continue;
             }
@@ -770,6 +903,7 @@ private:
     Ringer m_ringer;
     QMap<uint, int> m_shown; // notification id -> reminder id
     QSet<int> m_pending; // reminder ids sent, not confirmed yet
+    QMap<int, int> m_round; // reminder id -> its round when it was shown
     QMap<int, int> m_quickMinutes; // reminder id -> minutes on its quick button
     int m_session = 0;
 };
@@ -824,6 +958,13 @@ const QDBusArgument &operator>>(const QDBusArgument &argument, RunnerAction &act
     return argument;
 }
 
+// "every 5m, 4 times"
+QString describeEvery(const timeparse::Result &parsed)
+{
+    const QString text = "every " + timeparse::describeInterval(parsed.every);
+    return parsed.rounds > 0 ? text + QString(", %1 times").arg(parsed.rounds) : text;
+}
+
 class Runner : public QObject
 {
     Q_OBJECT
@@ -856,11 +997,10 @@ public Q_SLOTS:
 
         const QString text = match.captured(1).trimmed();
         if (text.isEmpty()) {
-            QList<RunnerMatch> rows{makeRow("hint", "rmd <time> [name]", "10, 1h30m, 15:30, friday 9:00, 23.01 20:00; -n for sound")};
+            QList<RunnerMatch> rows{makeRow("hint", "rmd <time> [name]", "10, 1h30m, 15:30, friday 9:00, 23.01 20:00; every 5m x4; start; -n for sound")};
             const auto now = QDateTime::currentDateTime();
             for (const Reminder &item : m_reminders.list()) {
-                const QString left = item.fired ? QString("overdue") : timeparse::describeLeft(now.msecsTo(item.due));
-                auto row = makeRow(QString("item:%1").arg(item.id), left + ", " + timeparse::describeDay(item.due, now) + ": " + item.title(), {});
+                auto row = makeRow(QString("item:%1").arg(item.id), withName(describe(item, now), item.name), {});
                 row.properties["actions"] = QStringList{"delete"};
                 row.relevance = 0.9 - 0.001 * rows.size();
                 rows.append(row);
@@ -875,10 +1015,12 @@ public Q_SLOTS:
         }
         // The time comes first: KRunner may cut the text or hide the subtext.
         QString title = "in " + timeparse::describeLeft(now.msecsTo(parsed.due)) + ", " + timeparse::describeDay(parsed.due, now);
-        if (!parsed.name.isEmpty()) {
-            title += ": " + parsed.name;
+        if (parsed.stopwatch) {
+            title = "start a stopwatch";
+        } else if (parsed.every > 0) {
+            title = describeEvery(parsed) + ", first " + timeparse::describeDay(parsed.due, now);
         }
-        return {makeRow("add:" + text, title, parsed.noisy ? "with sound" : "")};
+        return {makeRow("add:" + text, withName(title, parsed.name), parsed.noisy ? "with sound" : "")};
     }
 
     void Run(const QString &matchId, const QString &actionId)
@@ -899,6 +1041,23 @@ public Q_SLOTS:
     }
 
 private:
+    static QString withName(const QString &text, const QString &name)
+    {
+        return name.isEmpty() ? text : text + ": " + name;
+    }
+
+    static QString describe(const Reminder &item, const QDateTime &now)
+    {
+        if (item.stopwatch) {
+            const bool paused = item.elapsed >= 0;
+            return "stopwatch, " + timeparse::describeLeft(paused ? item.elapsed : item.due.msecsTo(now)) + (paused ? ", paused" : "");
+        }
+        if (item.every > 0) {
+            return (item.fired ? QString("done") : timeparse::describeLeft(now.msecsTo(item.due))) + ", " + item.describeRepeat();
+        }
+        return (item.fired ? QString("overdue") : timeparse::describeLeft(now.msecsTo(item.due))) + ", " + timeparse::describeDay(item.due, now);
+    }
+
     static RunnerMatch makeRow(const QString &id, const QString &text, const QString &subtext)
     {
         RunnerMatch row;
@@ -934,17 +1093,24 @@ public:
     }
 
 public Q_SLOTS:
-    // JSON: [{"id", "name", "due" (unix time in ms), "noisy", "fired"}], soonest first
+    // JSON, soonest first, stopwatches last. Times are in ms, "due" and "since"
+    // are unix times:
+    // [{"id", "name", "due", "noisy", "fired", "repeat" ("every 5m, 2/4" or ""),
+    //   "stopwatch", "elapsed" (-1 when not paused), "since"}]
     QString List()
     {
         QJsonArray array;
         for (const Reminder &item : m_reminders.list()) {
             array.append(QJsonObject{
                 {"id", item.id},
-                {"name", item.title()},
+                {"name", item.name},
                 {"due", item.due.toMSecsSinceEpoch()},
                 {"noisy", item.noisy},
                 {"fired", item.fired},
+                {"repeat", item.describeRepeat()},
+                {"stopwatch", item.stopwatch},
+                {"elapsed", item.elapsed},
+                {"since", item.stopwatch ? item.since.toMSecsSinceEpoch() : 0},
             });
         }
         return QJsonDocument(array).toJson(QJsonDocument::Compact);
@@ -957,6 +1123,9 @@ public Q_SLOTS:
         const auto parsed = timeparse::parseTimeOnly(time, now);
         if (!parsed.error.isEmpty()) {
             return "!" + parsed.error;
+        }
+        if (parsed.every > 0) {
+            return describeEvery(parsed);
         }
         return timeparse::describeDay(parsed.due, now) + ", in " + timeparse::describeLeft(now.msecsTo(parsed.due));
     }
@@ -975,6 +1144,17 @@ public Q_SLOTS:
     QString SetNoisy(int id, bool noisy)
     {
         return m_reminders.setNoisy(id, noisy);
+    }
+
+    // For stopwatches
+    QString SetPaused(int id, bool paused)
+    {
+        return m_reminders.setPaused(id, paused);
+    }
+
+    QString Reset(int id)
+    {
+        return m_reminders.reset(id);
     }
 
     QString Remove(int id)

@@ -79,6 +79,42 @@ int main()
                    qPrintable(result.error), test.due, test.name);
         }
     }
-    printf("[%s] %zu cases, %d failed\n", failed ? "!" : "x", std::size(cases), failed);
+    // every and rounds: -1 has to be rejected, 0 0 is a stopwatch
+    const struct {
+        const char *input;
+        int seconds;
+        int rounds;
+        const char *name = "";
+    } repeating[]{
+        {"every 5m", 300, 0},
+        {"every 5 tea", 300, 0, "tea"},
+        {"Every 5m x4 Tea", 300, 4, "Tea"},
+        {"every 1h30m 3x", 5400, 3},
+        {"every 1h 30m x4 -n run", 5400, 4, "run"},
+        {"every 1.05", 63, 0},
+        {"every 1d", 86400, 0},
+        {"every 5m xylophone", 300, 0, "xylophone"},
+        {"start", 0, 0},
+        {"start washing machine", 0, 0, "washing machine"},
+        {"every", -1, 0},
+        {"every 5s", -1, 0},
+        {"every 5m x0", -1, 0},
+        {"every friday 9:00", -1, 0},
+        {"every 15:30", -1, 0},
+        {"every tea", -1, 0},
+        {"every 0", -1, 0},
+    };
+    for (const auto &test : repeating) {
+        const auto result = timeparse::parse(test.input, now);
+        const bool ok = !result.error.isEmpty() ? test.seconds < 0
+                                                : result.every == test.seconds * 1000 && result.rounds == test.rounds && result.name == test.name
+                && result.stopwatch == (test.seconds == 0) && result.due == now.addSecs(test.seconds);
+        if (!ok) {
+            ++failed;
+            printf("[!] \"%s\": every %lld ms, %d rounds, \"%s\" (%s)\n", test.input, qlonglong(result.every), result.rounds, qPrintable(result.name),
+                   qPrintable(result.error));
+        }
+    }
+    printf("[%s] %zu cases, %d failed\n", failed ? "!" : "x", std::size(cases) + std::size(repeating), failed);
     return failed != 0;
 }

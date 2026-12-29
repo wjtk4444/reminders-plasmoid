@@ -11,13 +11,17 @@ ColumnLayout {
     required property double due
     required property bool noisy
     required property bool fired
+    required property string repeat
+    required property bool stopwatch
+    required property double elapsed
+    required property double since
 
     property var applet
     property double now
     property var reminderList
 
     readonly property bool edited: reminderList.editedId === reminderId
-    readonly property double remaining: due - now
+    readonly property bool paused: elapsed >= 0
     spacing: 0
 
     RowLayout {
@@ -26,10 +30,11 @@ ColumnLayout {
 
         PlasmaComponents.Label {
             Layout.fillWidth: true
-            text: row.name
+            text: row.name || "<unnamed>"
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            font: row.reminderList.nameFont
+            font: row.name ? row.reminderList.nameFont : row.reminderList.unnamedFont
+            opacity: row.name ? 1 : 0.6
 
             HoverHandler {
                 id: nameHover
@@ -38,18 +43,26 @@ ColumnLayout {
             PlasmaComponents.ToolTip.visible: nameHover.hovered && truncated
         }
 
+        Kirigami.Icon {
+            visible: row.repeat !== "" || row.stopwatch
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+            source: row.stopwatch ? "chronometer-symbolic" : "media-playlist-repeat-symbolic"
+            opacity: 0.7
+        }
+
         PlasmaComponents.Label {
             Layout.preferredWidth: row.reminderList.leftWidth
-            text: row.applet.describeLeft(row.remaining)
+            text: row.applet.describeTime(row, row.now)
             textFormat: Text.PlainText
             font: row.reminderList.timeFont
-            color: row.applet.colorOf(row.remaining) || Kirigami.Theme.textColor
+            color: (row.applet.isPlain(row) && row.applet.colorOf(row.due - row.now)) || Kirigami.Theme.textColor
         }
 
         PlasmaComponents.Label {
             Layout.preferredWidth: row.reminderList.dueWidth
             // Depends on the clock too: "tomorrow" turns into "today" at midnight.
-            text: row.now > 0 ? row.applet.describeDue(row.due) : ""
+            text: row.now > 0 ? row.applet.describeWhen(row) : ""
             textFormat: Text.PlainText
             font: row.reminderList.timeFont
         }
@@ -60,6 +73,27 @@ ColumnLayout {
             onImplicitWidthChanged: row.reminderList.actionsWidth = implicitWidth
 
             PlasmaComponents.ToolButton {
+                visible: row.stopwatch
+                icon.name: row.paused ? "media-playback-start-symbolic" : "media-playback-pause-symbolic"
+                display: PlasmaComponents.AbstractButton.IconOnly
+                text: row.paused ? "Resume" : "Pause"
+                PlasmaComponents.ToolTip.text: text
+                PlasmaComponents.ToolTip.visible: hovered
+                onClicked: row.applet.setPaused(row.reminderId, !row.paused)
+            }
+
+            PlasmaComponents.ToolButton {
+                visible: row.stopwatch
+                icon.name: "view-refresh-symbolic"
+                display: PlasmaComponents.AbstractButton.IconOnly
+                text: "Reset"
+                PlasmaComponents.ToolTip.text: text
+                PlasmaComponents.ToolTip.visible: hovered
+                onClicked: row.applet.reset(row.reminderId)
+            }
+
+            PlasmaComponents.ToolButton {
+                visible: !row.stopwatch
                 icon.name: row.noisy ? "audio-volume-high-symbolic" : "audio-volume-muted-symbolic"
                 display: PlasmaComponents.AbstractButton.IconOnly
                 text: row.noisy ? "Sound on" : "Sound off"
@@ -70,6 +104,7 @@ ColumnLayout {
             }
 
             PlasmaComponents.ToolButton {
+                visible: !row.stopwatch
                 icon.name: "document-edit-symbolic"
                 display: PlasmaComponents.AbstractButton.IconOnly
                 text: "Change time"
@@ -101,8 +136,14 @@ ColumnLayout {
             // Result of the daemon's Preview: a description or "!error"
             property string preview: ""
 
+            // A repeating timer keeps repeating: only the interval is typed.
+            function entered() {
+                const text = field.text.trim();
+                return row.repeat !== "" && text !== "" && !/^every\b/i.test(text) ? "every " + text : text;
+            }
+
             function save() {
-                row.applet.setTime(row.reminderId, field.text, error => {
+                row.applet.setTime(row.reminderId, entered(), error => {
                     if (error) {
                         editor.preview = "!" + error;
                     } else {
@@ -116,15 +157,15 @@ ColumnLayout {
             PlasmaComponents.TextField {
                 id: field
                 Layout.preferredWidth: Kirigami.Units.gridUnit * 10
-                placeholderText: "15m, 18:30, friday 9:00"
+                placeholderText: row.repeat !== "" ? "10m, 5m x4" : "15m, 18:30, friday 9:00"
                 onTextChanged: {
-                    const asked = text;
-                    if (asked.trim() === "") {
+                    const asked = editor.entered();
+                    if (asked === "") {
                         editor.preview = "";
                         return;
                     }
                     row.applet.preview(asked, result => {
-                        if (field.text === asked) {
+                        if (editor.entered() === asked) {
                             editor.preview = result;
                         }
                     });

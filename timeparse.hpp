@@ -1,4 +1,4 @@
-// Parser of "<time> [name]" as typed in KRunner, in the list and in the notification.
+// Parser of "<time> [name]", "every <duration> [x4] [name]" and "start [name]", as typed in KRunner, in the list and in the notification.
 #pragma once
 
 #include <QDateTime>
@@ -15,11 +15,15 @@ struct Result {
     QDateTime due;
     QString name;
     bool noisy = false;
+    qint64 every = 0; // msecs between the rounds of a repeating timer
+    int rounds = 0; // how many of them, 0: no limit
+    bool stopwatch = false;
     QString error; // empty on success
 };
 
 inline const QTime defaultTime{9, 0};
 inline constexpr int maxYears = 10;
+inline constexpr qint64 minEvery = 10000;
 
 namespace detail
 {
@@ -126,7 +130,7 @@ inline int weekdayFromWord(const QString &word)
 
 } // namespace detail
 
-// Parse "<time> [name]", with -n / --noisy allowed anywhere.
+// Parse a whole entry, with -n / --noisy allowed anywhere.
 inline Result parse(const QString &input, const QDateTime &now = QDateTime::currentDateTime())
 {
     using namespace detail;
@@ -150,7 +154,19 @@ inline Result parse(const QString &input, const QDateTime &now = QDateTime::curr
         }
     };
 
-    skip({"in", "at", "on"});
+    if (word() == "start") {
+        result.stopwatch = true;
+        result.noisy = false;
+        result.due = now;
+        result.name = words.mid(1).join(' ').left(500);
+        return result;
+    }
+    const bool repeating = word() == "every";
+    if (repeating) {
+        ++pos;
+    } else {
+        skip({"in", "at", "on"});
+    }
     if (word().isEmpty()) {
         return fail("No time given");
     }
@@ -180,7 +196,12 @@ inline Result parse(const QString &input, const QDateTime &now = QDateTime::curr
     const auto isoMatch = isoDate.match(first);
     Duration duration;
 
-    if (const auto time = parseClock(first)) {
+    static const QRegularExpression durationStart(R"(^\d+([.,]\d+)?([a-z].*)?$)");
+    if (repeating && !durationStart.match(first).hasMatch()) {
+        return fail("Not a duration: " + first);
+    }
+
+    if (const auto time = repeating ? std::nullopt : parseClock(first)) {
         ++pos;
         result.due = QDateTime(today, *time);
         if (result.due <= now) {
@@ -206,7 +227,7 @@ inline Result parse(const QString &input, const QDateTime &now = QDateTime::curr
             return fail("Not a valid date: " + first);
         }
         result.due = QDateTime(date, clockAfterDay());
-    } else if (dateMatch.hasMatch() && (dateMatch.hasCaptured(3) || (day >= 1 && month >= 1 && month <= 12))) {
+    } else if (!repeating && dateMatch.hasMatch() && (dateMatch.hasCaptured(3) || (day >= 1 && month >= 1 && month <= 12))) {
         ++pos;
         const QTime time = clockAfterDay();
         if (dateMatch.hasCaptured(3)) {
@@ -236,7 +257,7 @@ inline Result parse(const QString &input, const QDateTime &now = QDateTime::curr
             while (addDurationToken(word(), duration)) {
                 ++pos;
             }
-            if (pos == 0 || duration.lastRank == 5) {
+            if (duration.lastRank == 5) {
                 return fail("Not a time: " + first);
             }
         }
@@ -244,6 +265,20 @@ inline Result parse(const QString &input, const QDateTime &now = QDateTime::curr
             return fail("Too far ahead");
         }
         result.due = now.addDays(duration.days).addMSecs(std::llround(duration.seconds * 1000));
+        if (repeating) {
+            result.every = duration.days * 86400000 + std::llround(duration.seconds * 1000);
+            if (result.every < minEvery) {
+                return fail("Repeating needs at least 10 seconds");
+            }
+            static const QRegularExpression times(R"(^(?:x(\d{1,4})|(\d{1,4})x)$)");
+            if (const auto match = times.match(word()); match.hasMatch()) {
+                ++pos;
+                result.rounds = (match.captured(1) + match.captured(2)).toInt();
+                if (result.rounds == 0) {
+                    return fail("Not a number of rounds: " + match.captured());
+                }
+            }
+        }
     }
 
     if (result.due <= now) {
@@ -260,8 +295,8 @@ inline Result parse(const QString &input, const QDateTime &now = QDateTime::curr
 inline Result parseTimeOnly(const QString &input, const QDateTime &now = QDateTime::currentDateTime())
 {
     Result result = parse(input, now);
-    if (result.error.isEmpty() && !result.name.isEmpty()) {
-        result.error = "Not a time: " + result.name;
+    if (result.error.isEmpty() && (result.stopwatch || !result.name.isEmpty())) {
+        result.error = "Not a time: " + (result.stopwatch ? input.simplified() : result.name);
     }
     return result;
 }
@@ -284,6 +319,21 @@ inline QString describeDay(const QDateTime &due, const QDateTime &now = QDateTim
         day = due.toString(days > -300 && days < 300 ? "dd.MM" : "dd.MM.yyyy");
     }
     return day + " at " + due.toString("HH:mm");
+}
+
+// All units that are not zero: "5m", "1h 30m"
+inline QString describeInterval(qint64 msecs)
+{
+    static const QList<QPair<qint64, QString>> units{{86400, "d"}, {3600, "h"}, {60, "m"}, {1, "s"}};
+    qint64 left = msecs / 1000;
+    QStringList parts;
+    for (const auto &[size, name] : units) {
+        if (left >= size) {
+            parts << QString::number(left / size) + name;
+            left %= size;
+        }
+    }
+    return parts.join(' ');
 }
 
 // Two largest units: "02h 10m"

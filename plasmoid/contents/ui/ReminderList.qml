@@ -22,6 +22,11 @@ PlasmaExtras.Representation {
         family: Kirigami.Theme.defaultFont.family,
         pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
     })
+    readonly property font unnamedFont: Qt.font({
+        family: nameFont.family,
+        pointSize: nameFont.pointSize,
+        italic: true
+    })
     // Digits of equal width, so that the countdown does not jitter.
     readonly property font timeFont: Qt.font({
         family: Kirigami.Theme.defaultFont.family,
@@ -30,8 +35,8 @@ PlasmaExtras.Representation {
     })
 
     // Columns as wide as what they show now. The name takes the rest.
-    readonly property real leftWidth: columnWidth(leftTitle, due => applet.describeLeft(due - now))
-    readonly property real dueWidth: columnWidth(dueTitle, due => applet.describeDue(due))
+    readonly property real leftWidth: columnWidth(leftTitle, item => applet.describeTime(item, now))
+    readonly property real dueWidth: columnWidth(dueTitle, item => applet.describeWhen(item))
     property real actionsWidth: 0 // set by the rows
     readonly property real otherWidth: leftWidth + dueWidth + actionsWidth + 3 * columnSpacing + view.leftMargin + view.rightMargin
     readonly property real columnSpacing: Kirigami.Units.largeSpacing * 2
@@ -59,7 +64,7 @@ PlasmaExtras.Representation {
         now;
         let width = title.implicitWidth;
         for (let i = 0; i < view.count; ++i) {
-            width = Math.max(width, timeMetrics.advanceWidth(describe(model.get(i).due)));
+            width = Math.max(width, timeMetrics.advanceWidth(describe(model.get(i))));
         }
         return Math.ceil(width);
     }

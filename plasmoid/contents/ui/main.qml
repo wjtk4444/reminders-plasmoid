@@ -66,7 +66,7 @@ PlasmoidItem {
         }
     }
 
-    // Rows: reminderId, name, due (unix time in ms), noisy, fired
+    // Rows: reminderId and the rest as in List() of the daemon
     ListModel {
         id: reminders
     }
@@ -115,7 +115,18 @@ PlasmoidItem {
 
     function updateUrgency() {
         // The soonest one is first.
-        urgencyColor = reminders.count > 0 ? colorOf(reminders.get(0).due - Date.now()) : "";
+        for (let i = 0; i < reminders.count; ++i) {
+            if (isPlain(reminders.get(i))) {
+                urgencyColor = colorOf(reminders.get(i).due - Date.now());
+                return;
+            }
+        }
+        urgencyColor = "";
+    }
+
+    // Repeating timers and stopwatches have no colors.
+    function isPlain(item) {
+        return !item.stopwatch && item.repeat === "";
     }
 
     // Color of the closest limit that was crossed, "" if none was.
@@ -157,6 +168,14 @@ PlasmoidItem {
         call("SetNoisy", "(ib)", [new DBus.int32(id), new DBus.bool(noisy)]);
     }
 
+    function setPaused(id, paused) {
+        call("SetPaused", "(ib)", [new DBus.int32(id), new DBus.bool(paused)]);
+    }
+
+    function reset(id) {
+        call("Reset", "(i)", [new DBus.int32(id)]);
+    }
+
     function remove(id) {
         call("Remove", "(i)", [new DBus.int32(id)]);
     }
@@ -174,7 +193,11 @@ PlasmoidItem {
                 name: item.name,
                 due: item.due,
                 noisy: item.noisy,
-                fired: item.fired
+                fired: item.fired,
+                repeat: item.repeat,
+                stopwatch: item.stopwatch,
+                elapsed: item.elapsed,
+                since: item.since
             };
             let current = position;
             while (current < reminders.count && reminders.get(current).reminderId !== item.id) {
@@ -194,11 +217,39 @@ PlasmoidItem {
         }
         ++revision;
         updateUrgency();
-        toolTipSubText = list.length > 0 ? list[0].name + ", " + describeDue(list[0].due) : "No reminders";
+        toolTipSubText = list.length > 0 ? [list[0].name, describeWhen(list[0])].filter(text => text !== "").join(", ") : "No reminders";
     }
 
     function pad(number) {
         return String(number).padStart(2, "0");
+    }
+
+    // Text of the "Time left" column, for a stopwatch the time it has counted
+    function describeTime(item, now) {
+        if (item.stopwatch) {
+            return describeElapsed(item.elapsed >= 0 ? item.elapsed : now - item.due);
+        }
+        if (item.repeat !== "") {
+            // The daemon starts the next round, a moment after this one ends.
+            return item.fired ? "done" : describeLeft(Math.max(item.due - now, 1));
+        }
+        return describeLeft(item.due - now);
+    }
+
+    // Text of the "Due" column
+    function describeWhen(item) {
+        if (item.stopwatch) {
+            return item.elapsed >= 0 ? "paused" : "since " + describeDue(item.since).replace("today at ", "");
+        }
+        return item.repeat || describeDue(item.due);
+    }
+
+    // "03m 24s", "01h 03m 24s"
+    function describeElapsed(msecs) {
+        const seconds = Math.floor(Math.max(msecs, 0) / 1000);
+        const minutes = Math.floor(seconds / 60);
+        const text = pad(minutes % 60) + "m " + pad(seconds % 60) + "s";
+        return minutes < 60 ? text : pad(Math.floor(minutes / 60)) + "h " + text;
     }
 
     // The two largest units: "03m 24s", "02w 01d"
