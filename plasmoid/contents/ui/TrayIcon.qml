@@ -13,11 +13,7 @@ Kirigami.Icon {
     source: "chronometer-symbolic"
     active: mouseArea.containsMouse
     isMask: true
-    color: [
-        Kirigami.Theme.textColor,
-        Kirigami.Theme.neutralTextColor,
-        Kirigami.Theme.negativeTextColor
-    ][applet.urgency]
+    color: applet.urgencyColor || Kirigami.Theme.textColor
 
     // Square, also when placed on a panel outside of the tray.
     Layout.minimumWidth: Plasmoid.formFactor === PlasmaCore.Types.Horizontal ? height : 0

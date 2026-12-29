@@ -14,14 +14,12 @@ ColumnLayout {
 
     property var applet
     property double now
-    property font nameFont
-    property font timeFont
-    property real nameWidth
+    property var reminderList
 
-    readonly property bool edited: applet.editedId === reminderId
+    readonly property bool edited: reminderList.editedId === reminderId
     readonly property double remaining: due - now
     // The time goes under the name when they do not fit side by side.
-    readonly property bool singleLine: width >= nameWidth + times.implicitWidth + buttons.implicitWidth + 2 * Kirigami.Units.largeSpacing
+    readonly property bool singleLine: width >= reminderList.nameWidth + times.implicitWidth + buttons.implicitWidth + 2 * Kirigami.Units.largeSpacing
 
     spacing: 0
 
@@ -41,7 +39,7 @@ ColumnLayout {
                 text: row.name
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                font: row.nameFont
+                font: row.reminderList.nameFont
 
                 HoverHandler {
                     id: nameHover
@@ -50,35 +48,48 @@ ColumnLayout {
                 PlasmaComponents.ToolTip.visible: nameHover.hovered && truncated
             }
 
-            // Monospace and padded, so that everything lines up between rows:
-            // 02m 29s  today     at 06:32
-            // 16h 24m  wednesday at 20:00
+            // Columns of a fixed width, so that everything lines up between rows:
+            // 02m 29s  today         at 06:32
+            // 16h 24m  wednesday  at 20:00
             Row {
                 id: times
-                spacing: timeSpace.width * 2
+                spacing: Kirigami.Units.smallSpacing
 
-                TextMetrics {
-                    id: timeSpace
-                    font: row.timeFont
-                    text: "0"
-                }
+                readonly property color urgencyColor: row.applet.colorOf(row.remaining) || Kirigami.Theme.textColor
+
+                // "overdue" runs over into the second, empty column.
+                readonly property var leftTexts: row.remaining > 0 ? row.applet.describeLeft(row.remaining) : ["overdue", ""]
 
                 PlasmaComponents.Label {
-                    text: row.remaining > 0 ? row.applet.describeLeft(row.remaining) : "overdue"
+                    width: row.reminderList.unitWidth
+                    text: times.leftTexts[0]
                     textFormat: Text.PlainText
-                    font: row.timeFont
-                    color: [
-                        Kirigami.Theme.textColor,
-                        Kirigami.Theme.neutralTextColor,
-                        Kirigami.Theme.negativeTextColor
-                    ][row.applet.urgencyOf(row.remaining)]
+                    font: row.reminderList.timeFont
+                    color: times.urgencyColor
                 }
 
                 PlasmaComponents.Label {
+                    width: row.reminderList.unitWidth
+                    text: times.leftTexts[1]
+                    textFormat: Text.PlainText
+                    font: row.reminderList.timeFont
+                    color: times.urgencyColor
+                }
+
+                PlasmaComponents.Label {
+                    leftPadding: Kirigami.Units.largeSpacing - times.spacing
+                    width: row.reminderList.dayWidth + leftPadding
                     // Depends on the clock too: "tomorrow" turns into "today" at midnight.
-                    text: row.now > 0 ? row.applet.describeDay(row.due, 9) : ""
+                    text: row.now > 0 ? row.applet.describeDay(row.due) : ""
                     textFormat: Text.PlainText
-                    font: row.timeFont
+                    font: row.reminderList.timeFont
+                }
+
+                PlasmaComponents.Label {
+                    width: row.reminderList.hourWidth
+                    text: row.applet.describeHour(row.due)
+                    textFormat: Text.PlainText
+                    font: row.reminderList.timeFont
                 }
             }
         }
@@ -104,7 +115,7 @@ ColumnLayout {
                 checked: row.edited
                 PlasmaComponents.ToolTip.text: text
                 PlasmaComponents.ToolTip.visible: hovered
-                onClicked: row.applet.editedId = row.edited ? 0 : row.reminderId
+                onClicked: row.reminderList.editedId = row.edited ? 0 : row.reminderId
             }
 
             PlasmaComponents.ToolButton {
@@ -134,7 +145,7 @@ ColumnLayout {
                     if (error) {
                         editor.preview = "!" + error;
                     } else {
-                        row.applet.editedId = 0;
+                        row.reminderList.editedId = 0;
                     }
                 });
             }
@@ -158,7 +169,7 @@ ColumnLayout {
                     });
                 }
                 onAccepted: editor.save()
-                Keys.onEscapePressed: row.applet.editedId = 0
+                Keys.onEscapePressed: row.reminderList.editedId = 0
                 Component.onCompleted: forceActiveFocus()
             }
 

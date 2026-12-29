@@ -10,6 +10,13 @@ DATA     := $(PREFIX)/share
 UNITS    := $(HOME)/.config/systemd/user
 WIDGET   := io.github.wjtk4444.remind
 
+# Compare the content, not the dates: sources unpacked over an older version may
+# be dated before the binary built from it, and make would keep that binary.
+SUM      := $(shell cat remindd.cpp timeparse.hpp | cksum)
+ifneq ($(SUM),$(shell cat .sources 2>/dev/null))
+$(shell rm -f remindd remindd.moc; echo "$(SUM)" > .sources)
+endif
+
 remindd: remindd.cpp timeparse.hpp remindd.moc
 	$(CXX) -std=c++20 -fPIC $(CXXFLAGS) $(QTFLAGS) -I. $< -o $@ $(LDFLAGS) $(shell pkg-config --libs $(PKG))
 
@@ -49,6 +56,6 @@ uninstall:
 	-systemctl --user restart plasma-krunner.service
 
 clean:
-	rm -f remindd remindd.moc test_timeparse
+	rm -f remindd remindd.moc test_timeparse .sources
 
 .PHONY: test install uninstall clean

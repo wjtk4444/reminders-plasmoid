@@ -19,6 +19,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QSocketNotifier>
@@ -37,6 +38,7 @@ const QString notifyName = "org.freedesktop.Notifications";
 const QString notifyPath = "/org/freedesktop/Notifications";
 const QString iconName = "chronometer-symbolic";
 constexpr int maxPostponeMinutes = 24 * 60;
+constexpr int maxColorMinutes = 7 * 24 * 60;
 
 // Settings live in ~/.config/remindrc
 namespace settings
@@ -83,6 +85,70 @@ QString setPostpone(int minutes)
         return QString("Postpone has to be 1 to %1 minutes").arg(maxPostponeMinutes);
     }
     return write("postpone", minutes);
+}
+
+// Clicking the notification finishes the reminder, instead of a button.
+bool clickToClose()
+{
+    return QSettings(configDir + "/remindrc", QSettings::IniFormat).value("clickToClose", false).toBool();
+}
+
+QString setClickToClose(bool enabled)
+{
+    return write("clickToClose", enabled);
+}
+
+// For the list opened in a window.
+bool alwaysOnTop()
+{
+    return QSettings(configDir + "/remindrc", QSettings::IniFormat).value("alwaysOnTop", true).toBool();
+}
+
+QString setAlwaysOnTop(bool enabled)
+{
+    return write("alwaysOnTop", enabled);
+}
+
+// Colors of the tray icon and of the list, used when less than "minutes" are
+// left. The last one is for overdue reminders.
+const QString defaultColors = R"([{"active":true,"minutes":10,"color":"#f0d000"},)"
+                              R"({"active":true,"minutes":5,"color":"#f67400"},)"
+                              R"({"active":true,"minutes":3,"color":"#da4453"},)"
+                              R"({"active":true,"minutes":0,"color":"#a75fe0"}])";
+
+QString checkColors(const QString &json)
+{
+    static const QRegularExpression colorPattern("^#[0-9a-fA-F]{6}$");
+    const QJsonArray levels = QJsonDocument::fromJson(json.toUtf8()).array();
+    if (levels.size() != 4) {
+        return "Expected 4 colors";
+    }
+    for (int i = 0; i < levels.size(); ++i) {
+        const QJsonObject level = levels[i].toObject();
+        const int minutes = level["minutes"].toInt(-1);
+        if (!level["active"].isBool()) {
+            return "A color has to be active or not";
+        }
+        if (i < 3 ? minutes < 1 || minutes > maxColorMinutes : minutes != 0) {
+            return QString("The time of a color has to be 1 to %1 minutes").arg(maxColorMinutes);
+        }
+        if (!colorPattern.match(level["color"].toString()).hasMatch()) {
+            return "Not a color: " + level["color"].toString();
+        }
+    }
+    return {};
+}
+
+QString colors()
+{
+    const QString json = QSettings(configDir + "/remindrc", QSettings::IniFormat).value("colors", defaultColors).toString();
+    return checkColors(json).isEmpty() ? json : defaultColors;
+}
+
+QString setColors(const QString &json)
+{
+    const QString error = checkColors(json);
+    return error.isEmpty() ? write("colors", json) : error;
 }
 
 // Names Plasma can play: from the chosen sound theme and its fallback.
@@ -402,7 +468,7 @@ private Q_SLOTS:
         if (action == "quick") {
             // The number from the button: the setting may have changed since.
             postpone(notification, QString("%1m").arg(m_quickMinutes.value(m_shown.value(notification), settings::postpone())));
-        } else if (action == "close") {
+        } else if (action == "close" || action == "default") {
             m_reminders.remove(m_shown.value(notification));
         }
     }
@@ -471,13 +537,14 @@ private:
             hints["suppress-sound"] = true;
         }
 
-        // Plasma always puts the inline reply first.
+        // Plasma always puts the inline reply first. "default" is a click on the
+        // notification itself, it has no button.
         const int minutes = settings::postpone();
         m_quickMinutes[item.id] = minutes;
         const QStringList actions{
             "inline-reply", "Postpone...",
             "quick", QString("+%1 min").arg(minutes),
-            "close", "Close",
+            settings::clickToClose() ? "default" : "close", "Close",
         };
 
         auto call = QDBusMessage::createMethodCall(notifyName, notifyPath, notifyName, "Notify");
@@ -759,6 +826,48 @@ public Q_SLOTS:
         return settings::setPostpone(minutes.toInt());
     }
 
+    // "true" or "false"
+    QString ClickToClose()
+    {
+        return settings::clickToClose() ? "true" : "false";
+    }
+
+    QString SetClickToClose(const QString &enabled)
+    {
+        return settings::setClickToClose(enabled == "true");
+    }
+
+    QString AlwaysOnTop()
+    {
+        return settings::alwaysOnTop() ? "true" : "false";
+    }
+
+    QString SetAlwaysOnTop(const QString &enabled)
+    {
+        const QString error = settings::setAlwaysOnTop(enabled == "true");
+        // An open window follows at once.
+        Q_EMIT AlwaysOnTopChanged(AlwaysOnTop());
+        return error;
+    }
+
+    // JSON: [{"active", "minutes", "color" ("#rrggbb")}], 4 of them, the last one for overdue
+    QString Colors()
+    {
+        return settings::colors();
+    }
+
+    QString DefaultColors()
+    {
+        return settings::defaultColors;
+    }
+
+    QString SetColors(const QString &colors)
+    {
+        const QString error = settings::setColors(colors);
+        Q_EMIT ColorsChanged(Colors());
+        return error;
+    }
+
     // JSON: ["alarm-clock-elapsed", ...]
     QString Sounds()
     {
@@ -777,6 +886,8 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void Changed(const QString &list);
+    void AlwaysOnTopChanged(const QString &enabled);
+    void ColorsChanged(const QString &colors);
 
 private:
     Reminders &m_reminders;

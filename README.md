@@ -19,9 +19,11 @@ Reminders for Plasma 6: set from KRunner, listed in a system tray widget, shown 
 
 `-n` or `--noisy` turns the sound on. The same syntax works when changing the time in the widget and in "Postpone..." in the notification.
 
-Closing a notification with "Close" or X finishes the reminder. It stays on screen until then.
+Closing a notification with "Close" (or a click, see the settings) or X finishes the reminder. It stays on screen until then.
 
-The sound and the quick postpone time are set in the settings of the widget and kept in `~/.config/remindrc`.
+The button next to the pin opens the list in a window of its own, above the others unless turned off in the settings. It closes with the last reminder.
+
+The sound, the quick postpone time, click to close, always on top and the colors are set in the settings of the widget and kept in `~/.config/remindrc`.
 
 ## Install
 

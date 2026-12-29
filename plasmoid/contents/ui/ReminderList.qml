@@ -10,7 +10,12 @@ PlasmaExtras.Representation {
     required property var applet
     property alias model: view.model
 
-    // Ticks only while the popup is visible.
+    // Whether somebody can see the list: the clock stops when not.
+    property bool shown: true
+
+    // Reminder being edited, 0 if none.
+    property int editedId: 0
+
     property double now: Date.now()
 
     readonly property font nameFont: Qt.font({
@@ -18,14 +23,22 @@ PlasmaExtras.Representation {
         pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1,
         bold: true
     })
+    // Digits of equal width, so that the countdown does not jitter.
     readonly property font timeFont: Qt.font({
-        family: Kirigami.Theme.fixedWidthFont?.family ?? "monospace",
-        pointSize: Kirigami.Theme.defaultFont.pointSize
+        family: Kirigami.Theme.defaultFont.family,
+        pointSize: Kirigami.Theme.defaultFont.pointSize,
+        features: { "tnum": 1 }
     })
+
+    // Columns of the time, as wide as the longest text each can hold.
+    readonly property real unitWidth: textWidth(["00m", "00w"])
+    readonly property real dayWidth: textWidth(["yesterday", "tomorrow", "wednesday", "00.00.00"])
+    readonly property real hourWidth: textWidth(["at 00:00"])
+    readonly property real timesWidth: 2 * unitWidth + dayWidth + hourWidth + 2 * Kirigami.Units.smallSpacing + Kirigami.Units.largeSpacing
 
     // Room for a name of about 20 characters, the rest of a row is constant.
     readonly property real nameWidth: Math.ceil(nameMetrics.width)
-    readonly property real rowWidth: nameWidth + Math.ceil(timeMetrics.width) + 3 * Kirigami.Units.iconSizes.medium + 4 * Kirigami.Units.largeSpacing
+    readonly property real rowWidth: nameWidth + timesWidth + 3 * Kirigami.Units.iconSizes.medium + 4 * Kirigami.Units.largeSpacing
 
     Layout.minimumWidth: Kirigami.Units.gridUnit * 18
     Layout.minimumHeight: Kirigami.Units.gridUnit * 6
@@ -40,17 +53,26 @@ PlasmaExtras.Representation {
         text: "Urodziny dziadka Jana"
     }
 
-    TextMetrics {
+    FontMetrics {
         id: timeMetrics
         font: list.timeFont
-        text: "00m 00s  wednesday at 00:00"
+    }
+
+    function textWidth(texts) {
+        return Math.ceil(Math.max(...texts.map(text => timeMetrics.advanceWidth(text))));
+    }
+
+    onShownChanged: {
+        if (!shown) {
+            editedId = 0;
+        }
     }
 
     Timer {
         interval: 1000
         repeat: true
         triggeredOnStart: true
-        running: list.applet.expanded
+        running: list.shown
         onTriggered: list.now = Date.now()
     }
 
@@ -70,10 +92,8 @@ PlasmaExtras.Representation {
             delegate: ReminderRow {
                 width: view.width - view.leftMargin - view.rightMargin
                 applet: list.applet
+                reminderList: list
                 now: list.now
-                nameFont: list.nameFont
-                timeFont: list.timeFont
-                nameWidth: list.nameWidth
             }
 
             PlasmaExtras.PlaceholderMessage {

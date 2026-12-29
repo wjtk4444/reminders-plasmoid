@@ -10,14 +10,29 @@ PlasmoidItem {
     readonly property string service: "io.github.wjtk4444.Remind"
     readonly property string path: "/remind"
 
-    // Reminder being edited in the list, 0 if none.
-    property int editedId: 0
+    // Color of the soonest reminder, for the tray icon. "": the usual one
+    property string urgencyColor: ""
 
-    // Urgency of the soonest reminder, colors the tray icon.
-    property int urgency: 0
+    // [{active, minutes, color}], from the settings
+    property var colors: []
+    onColorsChanged: updateUrgency()
+
+    // The list in a window of its own, null when it is closed.
+    property var listWindow: null
+    property bool alwaysOnTop: true
 
     Plasmoid.icon: "chronometer-symbolic"
     Plasmoid.status: reminders.count > 0 ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
+
+    // High priority: a button next to the pin in the tray popup.
+    Plasmoid.contextualActions: [
+        PlasmaCore.Action {
+            text: "Open in a window"
+            icon.name: "window-new-symbolic"
+            priority: PlasmaCore.Action.HighPriority
+            onTriggered: root.openWindow()
+        }
+    ]
 
     toolTipMainText: "Reminders"
     toolTipSubText: ""
@@ -32,6 +47,20 @@ PlasmoidItem {
     fullRepresentation: ReminderList {
         applet: root
         model: reminders
+        shown: root.expanded
+    }
+
+    Component {
+        id: windowComponent
+
+        ListWindow {
+            applet: root
+            model: reminders
+            onClosing: {
+                root.listWindow = null;
+                destroy();
+            }
+        }
     }
 
     // Rows: reminderId, name, due (unix time in ms), noisy, fired
@@ -48,6 +77,14 @@ PlasmoidItem {
         function dbusChanged(list) {
             root.update(String(list));
         }
+
+        function dbusColorsChanged(colors) {
+            root.colors = JSON.parse(String(colors));
+        }
+
+        function dbusAlwaysOnTopChanged(enabled) {
+            root.alwaysOnTop = String(enabled) === "true";
+        }
     }
 
     // A check costs next to nothing, and it stays right after a suspend.
@@ -58,17 +95,37 @@ PlasmoidItem {
         onTriggered: root.updateUrgency()
     }
 
-    function updateUrgency() {
-        // The soonest one is first.
-        urgency = reminders.count > 0 ? urgencyOf(reminders.get(0).due - Date.now()) : 0;
+    function openWindow() {
+        expanded = false;
+        if (listWindow) {
+            listWindow.requestActivate();
+            return;
+        }
+        // Ask first, so that the window does not start with an old setting.
+        call("AlwaysOnTop", "", [], enabled => {
+            alwaysOnTop = enabled === "true";
+            if (!listWindow) {
+                listWindow = windowComponent.createObject(root);
+            }
+        });
     }
 
-    // 0: calm, 1: less than 5 minutes left, 2: less than 3 or overdue
-    function urgencyOf(remaining) {
-        if (remaining < 3 * 60000) {
-            return 2;
+    function updateUrgency() {
+        // The soonest one is first.
+        urgencyColor = reminders.count > 0 ? colorOf(reminders.get(0).due - Date.now()) : "";
+    }
+
+    // Color of the closest limit that was crossed, "" if none was.
+    function colorOf(remaining) {
+        let closest = null;
+        for (const level of colors) {
+            // 0 minutes: overdue
+            const crossed = level.minutes > 0 ? remaining < level.minutes * 60000 : remaining <= 0;
+            if (level.active && crossed && (!closest || level.minutes < closest.minutes)) {
+                closest = level;
+            }
         }
-        return remaining < 5 * 60000 ? 1 : 0;
+        return closest ? closest.color : "";
     }
 
     // Call a method of the daemon. The callback gets the returned string.
@@ -133,14 +190,14 @@ PlasmoidItem {
             reminders.remove(list.length, reminders.count - list.length);
         }
         updateUrgency();
-        toolTipSubText = list.length > 0 ? list[0].name + ", " + describeDay(list[0].due) : "No reminders";
+        toolTipSubText = list.length > 0 ? list[0].name + ", " + describeDay(list[0].due) + " " + describeHour(list[0].due) : "No reminders";
     }
 
     function pad(number) {
         return String(number).padStart(2, "0");
     }
 
-    // The two largest units: "03m 24s", "02w 01d"
+    // The two largest units: ["03m", "24s"], ["02w", "01d"]
     function describeLeft(msecs) {
         const units = [[604800, "w"], [86400, "d"], [3600, "h"], [60, "m"], [1, "s"]];
         const left = Math.ceil(Math.max(msecs, 0) / 1000);
@@ -148,15 +205,14 @@ PlasmoidItem {
             const [size, name] = units[i];
             const [nextSize, nextName] = units[i + 1];
             if (left >= size) {
-                return pad(Math.floor(left / size)) + name + " " + pad(Math.floor(left % size / nextSize)) + nextName;
+                return [pad(Math.floor(left / size)) + name, pad(Math.floor(left % size / nextSize)) + nextName];
             }
         }
-        return "00m " + pad(left) + "s";
+        return ["00m", pad(left) + "s"];
     }
 
-    // "today at 07:13", "thursday at 09:00", "12.02 at 20:00"
-    // The day can be padded with spaces to a fixed width.
-    function describeDay(msecs, dayWidth = 0) {
+    // "today", "thursday", "12.02"
+    function describeDay(msecs) {
         const due = new Date(msecs);
         const now = new Date();
         const midnight = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
@@ -177,14 +233,17 @@ PlasmoidItem {
                 day += "." + pad(due.getFullYear() % 100);
             }
         }
-        return day.padEnd(dayWidth) + " at " + pad(due.getHours()) + ":" + pad(due.getMinutes());
+        return day;
     }
 
-    onExpandedChanged: {
-        if (!expanded) {
-            editedId = 0;
-        }
+    // "at 07:13"
+    function describeHour(msecs) {
+        const due = new Date(msecs);
+        return "at " + pad(due.getHours()) + ":" + pad(due.getMinutes());
     }
 
-    Component.onCompleted: call("List", "", [], update)
+    Component.onCompleted: {
+        call("Colors", "", [], list => colors = JSON.parse(list));
+        call("List", "", [], update);
+    }
 }

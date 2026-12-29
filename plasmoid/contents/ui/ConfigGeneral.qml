@@ -4,6 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kcmutils as KCMUtils
 import org.kde.kirigami as Kirigami
+import org.kde.kquickcontrols as KQuickControls
 import org.kde.plasma.workspace.dbus as DBus
 
 // The daemon keeps the settings, because the widget is not always loaded.
@@ -35,9 +36,36 @@ KCMUtils.SimpleKCM {
     }
 
     function saveConfig() {
-        call("SetSound", [sound], soundError => {
-            call("SetPostpone", [String(postpone.value)], error => message.text = soundError || error);
-        });
+        const levels = [];
+        for (let i = 0; i < colors.count; ++i) {
+            const { active, minutes, color } = colors.get(i);
+            levels.push({ active, minutes, color });
+        }
+        message.text = "";
+        [
+            ["SetSound", sound],
+            ["SetPostpone", String(postpone.value)],
+            ["SetClickToClose", String(clickToClose.checked)],
+            ["SetAlwaysOnTop", String(alwaysOnTop.checked)],
+            ["SetColors", JSON.stringify(levels)]
+        ].forEach(([member, value]) => call(member, [value], error => {
+            message.text = message.text || error;
+        }));
+    }
+
+    function loadColors(json) {
+        colors.clear();
+        JSON.parse(json).forEach(level => colors.append(level));
+    }
+
+    function changeColor(index, role, value) {
+        colors.setProperty(index, role, value);
+        configurationChanged();
+    }
+
+    // Rows: active, minutes (0: overdue), color
+    ListModel {
+        id: colors
     }
 
     function choose(chosen) {
@@ -49,6 +77,9 @@ KCMUtils.SimpleKCM {
 
     Component.onCompleted: {
         call("Postpone", [], minutes => postpone.value = Number(minutes));
+        call("ClickToClose", [], enabled => clickToClose.checked = enabled === "true");
+        call("AlwaysOnTop", [], enabled => alwaysOnTop.checked = enabled === "true");
+        call("Colors", [], loadColors);
         call("Sound", [], current => {
             sound = current;
             call("Sounds", [], list => sounds = JSON.parse(list));
@@ -98,6 +129,73 @@ KCMUtils.SimpleKCM {
             textFromValue: value => value + " min"
             valueFromText: text => parseInt(text) || 1
             onValueModified: page.configurationChanged()
+        }
+
+        QQC2.CheckBox {
+            id: clickToClose
+            Kirigami.FormData.label: "Notification:"
+            text: "Click to close, without the Close button"
+            onToggled: page.configurationChanged()
+        }
+
+        QQC2.CheckBox {
+            id: alwaysOnTop
+            Kirigami.FormData.label: "List in a window:"
+            text: "Always on top"
+            onToggled: page.configurationChanged()
+        }
+
+        ColumnLayout {
+            Kirigami.FormData.label: "Colors:"
+            Kirigami.FormData.labelAlignment: Qt.AlignTop
+
+            Repeater {
+                model: colors
+
+                RowLayout {
+                    id: level
+
+                    required property int index
+                    required property bool active
+                    required property int minutes
+                    required property string color
+
+                    QQC2.CheckBox {
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+                        text: level.minutes > 0 ? "Less than" : "Overdue"
+                        checked: level.active
+                        onToggled: page.changeColor(level.index, "active", checked)
+                    }
+
+                    KQuickControls.ColorButton {
+                        enabled: level.active
+                        showAlphaChannel: false
+                        color: level.color
+                        onAccepted: color => page.changeColor(level.index, "color", String(color))
+                    }
+
+                    QQC2.SpinBox {
+                        visible: level.minutes > 0
+                        enabled: level.active
+                        from: 1
+                        to: 7 * 24 * 60
+                        value: level.minutes
+                        editable: true
+                        textFromValue: value => value + " min"
+                        valueFromText: text => parseInt(text) || 1
+                        onValueModified: page.changeColor(level.index, "minutes", value)
+                    }
+                }
+            }
+
+            QQC2.Button {
+                text: "Default colors"
+                icon.name: "edit-undo-symbolic"
+                onClicked: page.call("DefaultColors", [], json => {
+                    page.loadColors(json);
+                    page.configurationChanged();
+                })
+            }
         }
 
         QQC2.Label {
