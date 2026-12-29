@@ -13,10 +13,17 @@ PlasmaExtras.Representation {
     // Whether somebody can see the list: the clock stops when not.
     property bool shown: true
 
+    // Whether there is a button to undo a delete: only in the popup.
+    property bool canUndo: false
+
     // Reminder being edited, 0 if none.
     property int editedId: 0
 
     property double now: Date.now()
+
+    // Without this a restarted round would show "05m 01s" until the next tick.
+    readonly property int revision: applet.revision
+    onRevisionChanged: now = Date.now()
 
     readonly property font nameFont: Qt.font({
         family: Kirigami.Theme.defaultFont.family,
@@ -37,8 +44,7 @@ PlasmaExtras.Representation {
     // Columns as wide as what they show now. The name takes the rest.
     readonly property real leftWidth: columnWidth(leftTitle, item => applet.describeTime(item, now))
     readonly property real dueWidth: columnWidth(dueTitle, item => applet.describeWhen(item))
-    // The fourth button is there only for repeating timers.
-    readonly property real actionsWidth: buttonWidth * (hasRepeating() ? 4 : 3)
+    readonly property real actionsWidth: 4 * buttonWidth
     property real buttonWidth: 0 // set by the rows
     readonly property real otherWidth: leftWidth + dueWidth + actionsWidth + 3 * columnSpacing + view.leftMargin + view.rightMargin
     readonly property real columnSpacing: Kirigami.Units.largeSpacing * 2
@@ -58,16 +64,6 @@ PlasmaExtras.Representation {
     FontMetrics {
         id: timeMetrics
         font: list.timeFont
-    }
-
-    function hasRepeating() {
-        applet.revision;
-        for (let i = 0; i < view.count; ++i) {
-            if (model.get(i).repeat !== "") {
-                return true;
-            }
-        }
-        return false;
     }
 
     function columnWidth(title, describe) {

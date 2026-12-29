@@ -27,7 +27,9 @@ The rounds of a repeating timer follow each other without waiting for an answer.
 
 Closing a notification with "Close" (or a click, see the settings) or X finishes the reminder. It stays on screen until then.
 
-The button next to the pin opens the list in a window of its own, above the others unless turned off in the settings. It closes with the last reminder and when minimized.
+"Undo delete" next to the pin brings back what was deleted since the popup was opened.
+
+The window button next to it opens the list in a window of its own, above the others unless turned off in the settings. It closes with the last reminder and when minimized.
 
 The sound (also repeated, a given number of times or until answered), the quick postpone time, click to close, always on top and the colors are set in the settings of the widget and kept in `~/.config/remindrc`.
 

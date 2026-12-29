@@ -20,15 +20,25 @@ PlasmoidItem {
     property var colors: []
     onColorsChanged: updateUrgency()
 
+    // How many deleted reminders can be brought back, until the popup closes.
+    property int undoCount: 0
+
     // The list in a window of its own, null when it is closed.
     property var listWindow: null
     property bool alwaysOnTop: true
 
     Plasmoid.icon: "chronometer-symbolic"
-    Plasmoid.status: reminders.count > 0 ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
+    Plasmoid.status: reminders.count > 0 || undoCount > 0 ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
 
-    // High priority: a button next to the pin in the tray popup.
+    // High priority: buttons next to the pin in the tray popup.
     Plasmoid.contextualActions: [
+        PlasmaCore.Action {
+            text: "Undo delete"
+            icon.name: "edit-undo-symbolic"
+            priority: PlasmaCore.Action.HighPriority
+            visible: root.undoCount > 0
+            onTriggered: root.undo()
+        },
         PlasmaCore.Action {
             text: "Open in a window"
             icon.name: "window-new-symbolic"
@@ -51,6 +61,7 @@ PlasmoidItem {
         applet: root
         model: reminders
         shown: root.expanded
+        canUndo: true
     }
 
     Component {
@@ -180,6 +191,27 @@ PlasmoidItem {
         call("Remove", "(i)", [new DBus.int32(id)]);
     }
 
+    function removeWithUndo(id) {
+        call("RemoveWithUndo", "(i)", [new DBus.int32(id)], error => {
+            if (!error) {
+                ++undoCount;
+            }
+        });
+    }
+
+    function undo() {
+        call("Undo", "", [], error => {
+            undoCount = error ? 0 : Math.max(undoCount - 1, 0);
+        });
+    }
+
+    onExpandedChanged: {
+        if (!expanded && undoCount > 0) {
+            undoCount = 0;
+            call("ForgetRemoved", "", []);
+        }
+    }
+
     function preview(text, callback) {
         call("Preview", "(s)", [new DBus.string(text)], callback);
     }
@@ -297,6 +329,7 @@ PlasmoidItem {
     }
 
     Component.onCompleted: {
+        call("ForgetRemoved", "", []); // left by a plasmashell that is gone
         call("Colors", "", [], list => colors = JSON.parse(list));
         call("List", "", [], update);
     }

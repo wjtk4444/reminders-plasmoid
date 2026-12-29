@@ -384,6 +384,50 @@ public:
         return commit(items);
     }
 
+    // The same, but undo() can bring it back until forgetRemoved().
+    QString removeWithUndo(int id)
+    {
+        const auto item = find(id);
+        if (item) {
+            m_removed.append(*item);
+        }
+        const QString error = remove(id);
+        if (item && !error.isEmpty()) {
+            m_removed.removeLast();
+        }
+        return error;
+    }
+
+    // Bring back the one removed last.
+    QString undo()
+    {
+        if (m_removed.isEmpty()) {
+            return "Nothing to undo";
+        }
+        Reminder item = m_removed.takeLast();
+        if (m_items.contains(item.id)) {
+            item.id = m_items.lastKey() + 1; // taken by a new one meanwhile
+        }
+        const QString error = replace(item);
+        if (!error.isEmpty()) {
+            m_removed.append(item);
+        } else if (item.fired) {
+            Q_EMIT fired(item); // its notification was closed
+        }
+        return error;
+    }
+
+    void forgetRemoved()
+    {
+        m_removed.clear();
+        Q_EMIT changed();
+    }
+
+    bool canUndo() const
+    {
+        return !m_removed.isEmpty();
+    }
+
 Q_SIGNALS:
     void changed();
     void fired(const Reminder &item);
@@ -555,6 +599,7 @@ private:
 
     QString m_path;
     QMap<int, Reminder> m_items;
+    QList<Reminder> m_removed;
     int m_timer = -1;
 };
 
@@ -1094,7 +1139,8 @@ public:
         connect(&m_reminders, &Reminders::changed, this, [this] {
             Q_EMIT Changed(List());
 
-            const bool active = !m_reminders.list().isEmpty();
+            // The widget has to stay for as long as it offers to undo.
+            const bool active = !m_reminders.list().isEmpty() || m_reminders.canUndo();
             if (active != m_active) {
                 auto bus = QDBusConnection::sessionBus();
                 m_active = active ? bus.registerService(activeBusName) : !bus.unregisterService(activeBusName);
@@ -1170,6 +1216,21 @@ public Q_SLOTS:
     QString Remove(int id)
     {
         return m_reminders.remove(id);
+    }
+
+    QString RemoveWithUndo(int id)
+    {
+        return m_reminders.removeWithUndo(id);
+    }
+
+    QString Undo()
+    {
+        return m_reminders.undo();
+    }
+
+    void ForgetRemoved()
+    {
+        m_reminders.forgetRemoved();
     }
 
     QString Sound()

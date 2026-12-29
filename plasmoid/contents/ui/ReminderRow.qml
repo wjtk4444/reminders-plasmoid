@@ -70,21 +70,34 @@ ColumnLayout {
         RowLayout {
             id: buttons
             spacing: 0
+            Layout.fillWidth: false
             Layout.preferredWidth: row.reminderList.actionsWidth
 
-            // Keeps the buttons to the right, in the same columns in every row.
+            // Four columns: reset, sound, change or pause, delete. This keeps
+            // them in place when there is nothing to reset.
             Item {
                 Layout.fillWidth: true
             }
 
             PlasmaComponents.ToolButton {
-                visible: row.repeat !== "" && !row.fired
+                visible: row.stopwatch || (row.repeat !== "" && !row.fired)
                 icon.name: "view-refresh-symbolic"
                 display: PlasmaComponents.AbstractButton.IconOnly
-                text: "Restart this round"
+                text: row.stopwatch ? "Reset" : "Restart this round"
                 PlasmaComponents.ToolTip.text: text
                 PlasmaComponents.ToolTip.visible: hovered
                 onClicked: row.applet.reset(row.reminderId)
+            }
+
+            PlasmaComponents.ToolButton {
+                enabled: !row.stopwatch
+                icon.name: row.noisy ? "audio-volume-high-symbolic" : "audio-volume-muted-symbolic"
+                display: PlasmaComponents.AbstractButton.IconOnly
+                text: row.noisy ? "Sound on" : "Sound off"
+                opacity: row.stopwatch ? 0.25 : row.noisy ? 1 : 0.5
+                PlasmaComponents.ToolTip.text: text
+                PlasmaComponents.ToolTip.visible: hovered
+                onClicked: row.applet.setNoisy(row.reminderId, !row.noisy)
             }
 
             PlasmaComponents.ToolButton {
@@ -95,27 +108,6 @@ ColumnLayout {
                 PlasmaComponents.ToolTip.text: text
                 PlasmaComponents.ToolTip.visible: hovered
                 onClicked: row.applet.setPaused(row.reminderId, !row.paused)
-            }
-
-            PlasmaComponents.ToolButton {
-                visible: row.stopwatch
-                icon.name: "view-refresh-symbolic"
-                display: PlasmaComponents.AbstractButton.IconOnly
-                text: "Reset"
-                PlasmaComponents.ToolTip.text: text
-                PlasmaComponents.ToolTip.visible: hovered
-                onClicked: row.applet.reset(row.reminderId)
-            }
-
-            PlasmaComponents.ToolButton {
-                visible: !row.stopwatch
-                icon.name: row.noisy ? "audio-volume-high-symbolic" : "audio-volume-muted-symbolic"
-                display: PlasmaComponents.AbstractButton.IconOnly
-                text: row.noisy ? "Sound on" : "Sound off"
-                opacity: row.noisy ? 1 : 0.5
-                PlasmaComponents.ToolTip.text: text
-                PlasmaComponents.ToolTip.visible: hovered
-                onClicked: row.applet.setNoisy(row.reminderId, !row.noisy)
             }
 
             PlasmaComponents.ToolButton {
@@ -136,7 +128,13 @@ ColumnLayout {
                 text: "Delete"
                 PlasmaComponents.ToolTip.text: text
                 PlasmaComponents.ToolTip.visible: hovered
-                onClicked: row.applet.remove(row.reminderId)
+                onClicked: {
+                    if (row.reminderList.canUndo) {
+                        row.applet.removeWithUndo(row.reminderId);
+                    } else {
+                        row.applet.remove(row.reminderId);
+                    }
+                }
             }
         }
     }
