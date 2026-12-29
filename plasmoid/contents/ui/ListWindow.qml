@@ -16,10 +16,22 @@ Window {
     // Otherwise it would belong to the tray popup and hide with it.
     transientParent: null
     width: list.Layout.preferredWidth
-    height: Kirigami.Units.gridUnit * 12
+    height: list.Layout.preferredHeight
     minimumWidth: list.Layout.minimumWidth
     minimumHeight: list.Layout.minimumHeight
-    visible: true
+
+    Component.onCompleted: {
+        if (identity.item) {
+            identity.item.show(window, "io.github.wjtk4444.remind", "chronometer");
+        } else {
+            visible = true;
+        }
+    }
+
+    Loader {
+        id: identity
+        source: "Identity.qml"
+    }
 
     Rectangle {
         id: background
@@ -32,7 +44,6 @@ Window {
             id: list
             anchors.fill: parent
             applet: window.applet
-            shown: window.visibility !== Window.Minimized
         }
     }
 
@@ -52,7 +63,7 @@ Window {
 
             required property int index
             required property var model
-            readonly property bool isOurs: String(model.display).startsWith(window.title) && String(model.AppId).includes("plasmashell")
+            readonly property bool isOurs: String(model.display).startsWith(window.title) && /plasmashell|remind/.test(model.AppId)
             readonly property bool wanted: window.applet.alwaysOnTop
 
             // Only when the window appears or the setting changes, so that
@@ -60,6 +71,14 @@ Window {
             function apply() {
                 if (isOurs && model.IsKeepAbove !== wanted) {
                     tasks.requestToggleKeepAbove(tasks.makeModelIndex(index));
+                }
+            }
+
+            // There is a tray icon to open it again, no need for a second place.
+            readonly property bool minimized: isOurs && model.IsMinimized
+            onMinimizedChanged: {
+                if (minimized) {
+                    window.close();
                 }
             }
 

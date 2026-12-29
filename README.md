@@ -5,6 +5,7 @@ Reminders for Plasma 6: set from KRunner, listed in a system tray widget, shown 
 - `remindd` - systemd user service, keeps the reminders in `~/.local/share/remind/reminders.json`
 - `remind-runner.desktop` - tells KRunner to ask the daemon
 - `plasmoid/` - the tray widget, visible only while there are reminders
+- `window.cpp` - a small plugin of the widget, gives the window of the list its own icon
 
 ## KRunner
 
@@ -21,13 +22,13 @@ Reminders for Plasma 6: set from KRunner, listed in a system tray widget, shown 
 
 Closing a notification with "Close" (or a click, see the settings) or X finishes the reminder. It stays on screen until then.
 
-The button next to the pin opens the list in a window of its own, above the others unless turned off in the settings. It closes with the last reminder.
+The button next to the pin opens the list in a window of its own, above the others unless turned off in the settings. It closes with the last reminder and when minimized.
 
-The sound, the quick postpone time, click to close, always on top and the colors are set in the settings of the widget and kept in `~/.config/remindrc`.
+The sound (also repeated, a given number of times or until answered), the quick postpone time, click to close, always on top and the colors are set in the settings of the widget and kept in `~/.config/remindrc`.
 
 ## Install
 
     make && make install
     systemctl --user restart plasma-plasmashell.service
 
-Needs `qt6-base` and `pkgconf`. `make test` checks the time parser, `make uninstall` keeps the reminders.
+Needs `qt6-base`, `qt6-declarative`, `libcanberra` (all part of a Plasma system) and `pkgconf`. `make test` checks the time parser, `make uninstall` keeps the reminders.

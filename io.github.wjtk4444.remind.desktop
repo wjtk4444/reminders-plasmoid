@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Reminders
+Icon=chronometer
+# Only names the window of the list, there is nothing to start.
+Exec=true
+NoDisplay=true

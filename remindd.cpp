@@ -24,7 +24,9 @@
 #include <QSettings>
 #include <QSocketNotifier>
 #include <QStandardPaths>
+#include <QTimer>
 
+#include <canberra.h>
 #include <cerrno>
 #include <cstring>
 #include <sys/timerfd.h>
@@ -38,6 +40,7 @@ const QString notifyName = "org.freedesktop.Notifications";
 const QString notifyPath = "/org/freedesktop/Notifications";
 const QString iconName = "chronometer-symbolic";
 constexpr int maxPostponeMinutes = 24 * 60;
+constexpr int maxRepeatTimes = 999;
 constexpr int maxColorMinutes = 7 * 24 * 60;
 
 // Settings live in ~/.config/remindrc
@@ -70,6 +73,39 @@ QString setSound(const QString &sound)
         return "No such file: " + sound;
     }
     return write("sound", sound);
+}
+
+QString soundTheme()
+{
+    return QSettings(configDir + "/kdeglobals", QSettings::IniFormat).value("Sounds/Theme", "ocean").toString();
+}
+
+// Whether the sound is played again until the reminder is answered.
+bool repeat()
+{
+    return QSettings(configDir + "/remindrc", QSettings::IniFormat).value("repeat", false).toBool();
+}
+
+QString setRepeat(bool enabled)
+{
+    return write("repeat", enabled);
+}
+
+// How many times at most, 0: no limit.
+int repeatTimes()
+{
+    const int times = QSettings(configDir + "/remindrc", QSettings::IniFormat).value("repeatTimes", 0).toInt();
+    return times >= 0 && times <= maxRepeatTimes ? times : 0;
+}
+
+QString setRepeatTimes(const QString &text)
+{
+    bool ok = false;
+    const int times = text.toInt(&ok);
+    if (!ok || times < 0 || times > maxRepeatTimes) {
+        return QString("Repeat has to be 0 to %1 times").arg(maxRepeatTimes);
+    }
+    return write("repeatTimes", times);
 }
 
 // Minutes added by the quick button in the notification.
@@ -154,9 +190,8 @@ QString setColors(const QString &json)
 // Names Plasma can play: from the chosen sound theme and its fallback.
 QStringList availableSounds()
 {
-    const QString theme = QSettings(configDir + "/kdeglobals", QSettings::IniFormat).value("Sounds/Theme", "ocean").toString();
     QStringList names;
-    for (const QString &name : {theme, QString("freedesktop")}) {
+    for (const QString &name : {soundTheme(), QString("freedesktop")}) {
         const auto dirs = QStandardPaths::locateAll(QStandardPaths::GenericDataLocation, "sounds/" + name + "/stereo", QStandardPaths::LocateDirectory);
         for (const QString &dir : dirs) {
             for (const QFileInfo &file : QDir(dir).entryInfoList({"*.oga", "*.ogg", "*.wav"}, QDir::Files)) {
@@ -167,11 +202,6 @@ QStringList availableSounds()
     names.removeDuplicates();
     names.sort();
     return names;
-}
-
-QPair<QString, QVariant> hint(const QString &sound)
-{
-    return {sound.startsWith('/') ? "sound-file" : "sound-name", sound};
 }
 
 } // namespace settings
@@ -419,6 +449,144 @@ private:
     int m_timer = -1;
 };
 
+// Plays with libcanberra, as Plasma does for its notifications. Plasma plays a
+// sound only once, when a notification appears, so it cannot repeat it.
+class Player : public QObject
+{
+    Q_OBJECT
+
+public:
+    ~Player() override
+    {
+        reset();
+    }
+
+    void play(const QString &sound)
+    {
+        stop();
+        if (!m_context && ca_context_create(&m_context) != CA_SUCCESS) {
+            m_context = nullptr;
+        }
+        ca_proplist *props = nullptr;
+        ca_proplist_create(&props);
+        const char *key = sound.startsWith('/') ? CA_PROP_MEDIA_FILENAME : CA_PROP_EVENT_ID;
+        ca_proplist_sets(props, key, QFile::encodeName(sound).constData());
+        ca_proplist_sets(props, CA_PROP_CANBERRA_XDG_THEME_NAME, settings::soundTheme().toUtf8().constData());
+        ca_proplist_sets(props, CA_PROP_APPLICATION_NAME, "Remind");
+
+        ++m_current;
+        const int result = m_context ? ca_context_play_full(m_context, m_current, props, onFinished, this) : CA_ERROR_NOTAVAILABLE;
+        ca_proplist_destroy(props);
+        if (result != CA_SUCCESS) {
+            finish(m_current, result);
+        }
+    }
+
+    void stop()
+    {
+        if (m_context) {
+            ca_context_cancel(m_context, m_current);
+        }
+        ++m_current;
+    }
+
+Q_SIGNALS:
+    void finished(bool ok);
+
+private:
+    // Called from a thread of libcanberra, which must not be called back there.
+    static void onFinished(ca_context *, uint32_t id, int result, void *player)
+    {
+        static_cast<Player *>(player)->finish(id, result);
+    }
+
+    void finish(uint32_t id, int result)
+    {
+        QMetaObject::invokeMethod(this, [this, id, result] {
+            if (id != m_current) {
+                return; // stopped meanwhile
+            }
+            if (result != CA_SUCCESS) {
+                qWarning("[!] Could not play the sound: %s", ca_strerror(result));
+                reset(); // the sound server may have been restarted
+            }
+            Q_EMIT finished(result == CA_SUCCESS);
+        }, Qt::QueuedConnection);
+    }
+
+    void reset()
+    {
+        if (m_context) {
+            ca_context_destroy(m_context);
+            m_context = nullptr;
+        }
+    }
+
+    ca_context *m_context = nullptr;
+    uint32_t m_current = 0;
+};
+
+// Rings for the reminders that wait for an answer, once or repeatedly.
+class Ringer : public QObject
+{
+    Q_OBJECT
+
+public:
+    Ringer()
+    {
+        m_pause.setSingleShot(true);
+        connect(&m_pause, &QTimer::timeout, this, &Ringer::ring);
+        connect(&m_player, &Player::finished, this, [this](bool ok) {
+            for (auto it = m_left.begin(); it != m_left.end();) {
+                it = *it == 1 ? m_left.erase(it) : std::next(it);
+            }
+            for (int &left : m_left) {
+                left = std::max(left - 1, 0);
+            }
+            if (!m_left.isEmpty()) {
+                m_pause.start(ok ? 1000 : 5000);
+            }
+        });
+    }
+
+    void start(int id)
+    {
+        m_left[id] = settings::repeat() ? settings::repeatTimes() : 1;
+        ring();
+    }
+
+    void stop(int id)
+    {
+        if (m_left.remove(id) && m_left.isEmpty()) {
+            m_pause.stop();
+            m_player.stop();
+        }
+    }
+
+    void stopAll()
+    {
+        for (const int id : ringing()) {
+            stop(id);
+        }
+    }
+
+    QList<int> ringing() const
+    {
+        return m_left.keys();
+    }
+
+private:
+    void ring()
+    {
+        m_pause.stop();
+        m_player.play(settings::sound());
+    }
+
+    Player m_player;
+    QTimer m_pause;
+    QMap<int, int> m_left; // reminder id -> how many times yet, 0: no limit
+};
+
 // One notification per fired reminder, on screen until it is answered.
 class Notifier : public QObject
 {
@@ -438,6 +606,7 @@ public:
         auto *watcher = new QDBusServiceWatcher(notifyName, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
         connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this](const QString &, const QString &, const QString &owner) {
             m_shown.clear();
+            m_ringer.stopAll();
             m_pending.clear();
             ++m_session;
             if (!owner.isEmpty()) {
@@ -489,6 +658,7 @@ private Q_SLOTS:
         }
         const int id = *it;
         m_shown.erase(it);
+        m_ringer.stop(id);
         // Closed for any other reason, it stays in the widget as overdue.
         if (reason == dismissedByUser) {
             m_reminders.remove(id);
@@ -499,6 +669,7 @@ private:
     void postpone(uint notification, const QString &text)
     {
         const int id = m_shown.take(notification);
+        m_ringer.stop(id);
         const QString error = m_reminders.setTime(id, text);
         close(notification);
         if (!error.isEmpty()) {
@@ -528,14 +699,8 @@ private:
             {"x-kde-reply-placeholder-text", "15m, 18:30, tomorrow 9:00"},
             {"x-kde-reply-submit-button-text", "Postpone"},
             {"x-kde-reply-submit-button-icon-name", iconName},
+            {"suppress-sound", true}, // see Ringer
         };
-        // The error is an answer to the user, no need to ring again.
-        if (item.noisy && error.isEmpty()) {
-            const auto [key, sound] = settings::hint(settings::sound());
-            hints[key] = sound;
-        } else {
-            hints["suppress-sound"] = true;
-        }
 
         // Plasma always puts the inline reply first. "default" is a click on the
         // notification itself, it has no button.
@@ -552,8 +717,10 @@ private:
         m_pending.insert(item.id);
         const int session = m_session;
         const int id = item.id;
+        // The error is an answer to the user, no need to ring again.
+        const bool ring = item.noisy && error.isEmpty();
         auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(call), this);
-        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, id, session] {
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, id, session, ring] {
             watcher->deleteLater();
             const QDBusPendingReply<uint> reply = *watcher;
             if (session != m_session) {
@@ -565,6 +732,9 @@ private:
                 return;
             }
             m_shown.insert(reply.value(), id);
+            if (ring) {
+                m_ringer.start(id);
+            }
             closeAnswered(); // it may have been answered in the widget meanwhile
         });
     }
@@ -579,6 +749,12 @@ private:
     // Close notifications of reminders moved or deleted in the widget.
     void closeAnswered()
     {
+        for (const int id : m_ringer.ringing()) {
+            const auto item = m_reminders.find(id);
+            if (!item || !item->fired || !item->noisy) {
+                m_ringer.stop(id);
+            }
+        }
         for (auto it = m_shown.begin(); it != m_shown.end();) {
             const auto item = m_reminders.find(it.value());
             if (item && item->fired) {
@@ -591,6 +767,7 @@ private:
     }
 
     Reminders &m_reminders;
+    Ringer m_ringer;
     QMap<uint, int> m_shown; // notification id -> reminder id
     QSet<int> m_pending; // reminder ids sent, not confirmed yet
     QMap<int, int> m_quickMinutes; // reminder id -> minutes on its quick button
@@ -874,14 +1051,31 @@ public Q_SLOTS:
         return QJsonDocument(QJsonArray::fromStringList(settings::availableSounds())).toJson(QJsonDocument::Compact);
     }
 
-    // Played by Plasma, the same way as in a real reminder.
+    // "true" or "false"
+    QString Repeat()
+    {
+        return settings::repeat() ? "true" : "false";
+    }
+
+    QString SetRepeat(const QString &enabled)
+    {
+        return settings::setRepeat(enabled == "true");
+    }
+
+    // 0: until answered
+    QString RepeatTimes()
+    {
+        return QString::number(settings::repeatTimes());
+    }
+
+    QString SetRepeatTimes(const QString &times)
+    {
+        return settings::setRepeatTimes(times);
+    }
+
     void TestSound(const QString &sound)
     {
-        const auto [key, value] = settings::hint(sound);
-        const QVariantMap hints{{key, value}, {"transient", true}};
-        auto call = QDBusMessage::createMethodCall(notifyName, notifyPath, notifyName, "Notify");
-        call << "Remind" << 0u << iconName << "Reminder sound" << QFileInfo(sound).fileName().toHtmlEscaped() << QStringList() << hints << 3000;
-        QDBusConnection::sessionBus().call(call, QDBus::NoBlock);
+        m_player.play(sound);
     }
 
 Q_SIGNALS:
@@ -891,6 +1085,7 @@ Q_SIGNALS:
 
 private:
     Reminders &m_reminders;
+    Player m_player; // apart from the reminders, a test does not end them
     bool m_active = false;
 };
 

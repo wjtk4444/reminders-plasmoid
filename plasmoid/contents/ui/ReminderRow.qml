@@ -18,85 +18,46 @@ ColumnLayout {
 
     readonly property bool edited: reminderList.editedId === reminderId
     readonly property double remaining: due - now
-    // The time goes under the name when they do not fit side by side.
-    readonly property bool singleLine: width >= reminderList.nameWidth + times.implicitWidth + buttons.implicitWidth + 2 * Kirigami.Units.largeSpacing
-
     spacing: 0
 
     RowLayout {
         Layout.fillWidth: true
-        spacing: Kirigami.Units.largeSpacing
+        spacing: row.reminderList.columnSpacing
 
-        GridLayout {
+        PlasmaComponents.Label {
             Layout.fillWidth: true
-            columns: row.singleLine ? 2 : 1
-            columnSpacing: Kirigami.Units.largeSpacing
-            rowSpacing: 0
+            text: row.name
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            font: row.reminderList.nameFont
 
-            PlasmaComponents.Label {
-                id: nameLabel
-                Layout.fillWidth: true
-                text: row.name
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font: row.reminderList.nameFont
-
-                HoverHandler {
-                    id: nameHover
-                }
-                PlasmaComponents.ToolTip.text: row.name
-                PlasmaComponents.ToolTip.visible: nameHover.hovered && truncated
+            HoverHandler {
+                id: nameHover
             }
+            PlasmaComponents.ToolTip.text: row.name
+            PlasmaComponents.ToolTip.visible: nameHover.hovered && truncated
+        }
 
-            // Columns of a fixed width, so that everything lines up between rows:
-            // 02m 29s  today         at 06:32
-            // 16h 24m  wednesday  at 20:00
-            Row {
-                id: times
-                spacing: Kirigami.Units.smallSpacing
+        PlasmaComponents.Label {
+            Layout.preferredWidth: row.reminderList.leftWidth
+            text: row.applet.describeLeft(row.remaining)
+            textFormat: Text.PlainText
+            font: row.reminderList.timeFont
+            color: row.applet.colorOf(row.remaining) || Kirigami.Theme.textColor
+        }
 
-                readonly property color urgencyColor: row.applet.colorOf(row.remaining) || Kirigami.Theme.textColor
-
-                // "overdue" runs over into the second, empty column.
-                readonly property var leftTexts: row.remaining > 0 ? row.applet.describeLeft(row.remaining) : ["overdue", ""]
-
-                PlasmaComponents.Label {
-                    width: row.reminderList.unitWidth
-                    text: times.leftTexts[0]
-                    textFormat: Text.PlainText
-                    font: row.reminderList.timeFont
-                    color: times.urgencyColor
-                }
-
-                PlasmaComponents.Label {
-                    width: row.reminderList.unitWidth
-                    text: times.leftTexts[1]
-                    textFormat: Text.PlainText
-                    font: row.reminderList.timeFont
-                    color: times.urgencyColor
-                }
-
-                PlasmaComponents.Label {
-                    leftPadding: Kirigami.Units.largeSpacing - times.spacing
-                    width: row.reminderList.dayWidth + leftPadding
-                    // Depends on the clock too: "tomorrow" turns into "today" at midnight.
-                    text: row.now > 0 ? row.applet.describeDay(row.due) : ""
-                    textFormat: Text.PlainText
-                    font: row.reminderList.timeFont
-                }
-
-                PlasmaComponents.Label {
-                    width: row.reminderList.hourWidth
-                    text: row.applet.describeHour(row.due)
-                    textFormat: Text.PlainText
-                    font: row.reminderList.timeFont
-                }
-            }
+        PlasmaComponents.Label {
+            Layout.preferredWidth: row.reminderList.dueWidth
+            // Depends on the clock too: "tomorrow" turns into "today" at midnight.
+            text: row.now > 0 ? row.applet.describeDue(row.due) : ""
+            textFormat: Text.PlainText
+            font: row.reminderList.timeFont
         }
 
         RowLayout {
             id: buttons
             spacing: 0
+            onImplicitWidthChanged: row.reminderList.actionsWidth = implicitWidth
 
             PlasmaComponents.ToolButton {
                 icon.name: row.noisy ? "audio-volume-high-symbolic" : "audio-volume-muted-symbolic"

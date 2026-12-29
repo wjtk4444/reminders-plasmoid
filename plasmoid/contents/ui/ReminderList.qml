@@ -20,8 +20,7 @@ PlasmaExtras.Representation {
 
     readonly property font nameFont: Qt.font({
         family: Kirigami.Theme.defaultFont.family,
-        pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1,
-        bold: true
+        pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
     })
     // Digits of equal width, so that the countdown does not jitter.
     readonly property font timeFont: Qt.font({
@@ -30,27 +29,23 @@ PlasmaExtras.Representation {
         features: { "tnum": 1 }
     })
 
-    // Columns of the time, as wide as the longest text each can hold.
-    readonly property real unitWidth: textWidth(["00m", "00w"])
-    readonly property real dayWidth: textWidth(["yesterday", "tomorrow", "wednesday", "00.00.00"])
-    readonly property real hourWidth: textWidth(["at 00:00"])
-    readonly property real timesWidth: 2 * unitWidth + dayWidth + hourWidth + 2 * Kirigami.Units.smallSpacing + Kirigami.Units.largeSpacing
+    // Columns as wide as what they show now. The name takes the rest.
+    readonly property real leftWidth: columnWidth(leftTitle, due => applet.describeLeft(due - now))
+    readonly property real dueWidth: columnWidth(dueTitle, due => applet.describeDue(due))
+    property real actionsWidth: 0 // set by the rows
+    readonly property real otherWidth: leftWidth + dueWidth + actionsWidth + 3 * columnSpacing + view.leftMargin + view.rightMargin
+    readonly property real columnSpacing: Kirigami.Units.largeSpacing * 2
 
-    // Room for a name of about 20 characters, the rest of a row is constant.
-    readonly property real nameWidth: Math.ceil(nameMetrics.width)
-    readonly property real rowWidth: nameWidth + timesWidth + 3 * Kirigami.Units.iconSizes.medium + 4 * Kirigami.Units.largeSpacing
-
-    Layout.minimumWidth: Kirigami.Units.gridUnit * 18
-    Layout.minimumHeight: Kirigami.Units.gridUnit * 6
-    Layout.preferredWidth: rowWidth + view.leftMargin + view.rightMargin
-    Layout.preferredHeight: Math.min(Kirigami.Units.gridUnit * 24, view.contentHeight + view.topMargin + view.bottomMargin)
+    Layout.minimumWidth: Math.max(Kirigami.Units.gridUnit * 18, Math.ceil(nameMetrics.advanceWidth("Urodziny dziadka")) + otherWidth)
+    Layout.minimumHeight: Kirigami.Units.gridUnit * 8
+    Layout.preferredWidth: Math.max(Layout.minimumWidth, Math.ceil(nameMetrics.advanceWidth("Urodziny dziadka Jana")) + otherWidth)
+    Layout.preferredHeight: Kirigami.Units.gridUnit * 14
 
     collapseMarginsHint: true
 
-    TextMetrics {
+    FontMetrics {
         id: nameMetrics
         font: list.nameFont
-        text: "Urodziny dziadka Jana"
     }
 
     FontMetrics {
@@ -58,8 +53,15 @@ PlasmaExtras.Representation {
         font: list.timeFont
     }
 
-    function textWidth(texts) {
-        return Math.ceil(Math.max(...texts.map(text => timeMetrics.advanceWidth(text))));
+    function columnWidth(title, describe) {
+        // Evaluated again on every change and every second.
+        applet.revision;
+        now;
+        let width = title.implicitWidth;
+        for (let i = 0; i < view.count; ++i) {
+            width = Math.max(width, timeMetrics.advanceWidth(describe(model.get(i).due)));
+        }
+        return Math.ceil(width);
     }
 
     onShownChanged: {
@@ -76,33 +78,83 @@ PlasmaExtras.Representation {
         onTriggered: list.now = Date.now()
     }
 
-    contentItem: PlasmaComponents.ScrollView {
-        PlasmaComponents.ScrollBar.horizontal.policy: PlasmaComponents.ScrollBar.AlwaysOff
+    component Title: PlasmaComponents.Label {
+        opacity: 0.7
+        textFormat: Text.PlainText
+    }
 
-        contentItem: ListView {
-            id: view
+    contentItem: ColumnLayout {
+        spacing: 0
 
-            topMargin: Kirigami.Units.smallSpacing
-            bottomMargin: Kirigami.Units.smallSpacing
-            leftMargin: Kirigami.Units.largeSpacing
-            rightMargin: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.smallSpacing
-            clip: true
+        RowLayout {
+            visible: view.count > 0
+            spacing: list.columnSpacing
+            // As wide as the rows, also next to a scroll bar.
+            Layout.fillWidth: false
+            Layout.preferredWidth: view.width - view.leftMargin - view.rightMargin
+            Layout.leftMargin: view.leftMargin
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
 
-            delegate: ReminderRow {
-                width: view.width - view.leftMargin - view.rightMargin
-                applet: list.applet
-                reminderList: list
-                now: list.now
+            Title {
+                Layout.fillWidth: true
+                text: "Name"
             }
 
-            PlasmaExtras.PlaceholderMessage {
-                anchors.centerIn: parent
-                width: parent.width - Kirigami.Units.gridUnit * 4
-                visible: view.count === 0
-                iconName: "chronometer-symbolic"
-                text: "No reminders"
-                explanation: "Type rmd 10 tea in KRunner"
+            Title {
+                id: leftTitle
+                Layout.preferredWidth: list.leftWidth
+                text: "Time left"
+            }
+
+            Title {
+                id: dueTitle
+                Layout.preferredWidth: list.dueWidth
+                text: "Due"
+            }
+
+            Title {
+                Layout.preferredWidth: list.actionsWidth
+                horizontalAlignment: Text.AlignHCenter
+                text: "Actions"
+            }
+        }
+
+        Kirigami.Separator {
+            visible: view.count > 0
+            Layout.fillWidth: true
+        }
+
+        PlasmaComponents.ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            PlasmaComponents.ScrollBar.horizontal.policy: PlasmaComponents.ScrollBar.AlwaysOff
+
+            contentItem: ListView {
+                id: view
+
+                topMargin: Kirigami.Units.smallSpacing
+                bottomMargin: Kirigami.Units.smallSpacing
+                leftMargin: Kirigami.Units.largeSpacing
+                rightMargin: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing
+                clip: true
+
+                delegate: ReminderRow {
+                    width: view.width - view.leftMargin - view.rightMargin
+                    applet: list.applet
+                    reminderList: list
+                    now: list.now
+                }
+
+                PlasmaExtras.PlaceholderMessage {
+                    anchors.centerIn: parent
+                    width: parent.width - Kirigami.Units.gridUnit * 4
+                    visible: view.count === 0
+                    iconName: "chronometer-symbolic"
+                    text: "No reminders"
+                    explanation: "Type rmd 10 tea in KRunner"
+                }
             }
         }
     }

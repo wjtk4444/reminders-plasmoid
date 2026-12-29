@@ -10,6 +10,9 @@ PlasmoidItem {
     readonly property string service: "io.github.wjtk4444.Remind"
     readonly property string path: "/remind"
 
+    // Grows with every change of the reminders.
+    property int revision: 0
+
     // Color of the soonest reminder, for the tray icon. "": the usual one
     property string urgencyColor: ""
 
@@ -189,30 +192,34 @@ PlasmoidItem {
         if (reminders.count > list.length) {
             reminders.remove(list.length, reminders.count - list.length);
         }
+        ++revision;
         updateUrgency();
-        toolTipSubText = list.length > 0 ? list[0].name + ", " + describeDay(list[0].due) + " " + describeHour(list[0].due) : "No reminders";
+        toolTipSubText = list.length > 0 ? list[0].name + ", " + describeDue(list[0].due) : "No reminders";
     }
 
     function pad(number) {
         return String(number).padStart(2, "0");
     }
 
-    // The two largest units: ["03m", "24s"], ["02w", "01d"]
+    // The two largest units: "03m 24s", "02w 01d"
     function describeLeft(msecs) {
+        if (msecs <= 0) {
+            return "overdue";
+        }
         const units = [[604800, "w"], [86400, "d"], [3600, "h"], [60, "m"], [1, "s"]];
-        const left = Math.ceil(Math.max(msecs, 0) / 1000);
+        const left = Math.ceil(msecs / 1000);
         for (let i = 0; i + 1 < units.length; ++i) {
             const [size, name] = units[i];
             const [nextSize, nextName] = units[i + 1];
             if (left >= size) {
-                return [pad(Math.floor(left / size)) + name, pad(Math.floor(left % size / nextSize)) + nextName];
+                return pad(Math.floor(left / size)) + name + " " + pad(Math.floor(left % size / nextSize)) + nextName;
             }
         }
-        return ["00m", pad(left) + "s"];
+        return "00m " + pad(left) + "s";
     }
 
-    // "today", "thursday", "12.02"
-    function describeDay(msecs) {
+    // "today at 07:13", "thursday at 09:00", "12.02 at 20:00"
+    function describeDue(msecs) {
         const due = new Date(msecs);
         const now = new Date();
         const midnight = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
@@ -233,13 +240,7 @@ PlasmoidItem {
                 day += "." + pad(due.getFullYear() % 100);
             }
         }
-        return day;
-    }
-
-    // "at 07:13"
-    function describeHour(msecs) {
-        const due = new Date(msecs);
-        return "at " + pad(due.getHours()) + ":" + pad(due.getMinutes());
+        return day + " at " + pad(due.getHours()) + ":" + pad(due.getMinutes());
     }
 
     Component.onCompleted: {

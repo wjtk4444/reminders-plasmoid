@@ -44,6 +44,8 @@ KCMUtils.SimpleKCM {
         message.text = "";
         [
             ["SetSound", sound],
+            ["SetRepeat", String(repeat.checked)],
+            ["SetRepeatTimes", String(repeatTimes.value)],
             ["SetPostpone", String(postpone.value)],
             ["SetClickToClose", String(clickToClose.checked)],
             ["SetAlwaysOnTop", String(alwaysOnTop.checked)],
@@ -77,6 +79,8 @@ KCMUtils.SimpleKCM {
 
     Component.onCompleted: {
         call("Postpone", [], minutes => postpone.value = Number(minutes));
+        call("Repeat", [], enabled => repeat.checked = enabled === "true");
+        call("RepeatTimes", [], times => repeatTimes.value = Number(times));
         call("ClickToClose", [], enabled => clickToClose.checked = enabled === "true");
         call("AlwaysOnTop", [], enabled => alwaysOnTop.checked = enabled === "true");
         call("Colors", [], loadColors);
@@ -118,6 +122,25 @@ KCMUtils.SimpleKCM {
             text: "Used by reminders with sound on: -n in KRunner or the speaker in the list."
             wrapMode: Text.WordWrap
             font: Kirigami.Theme.smallFont
+        }
+
+        RowLayout {
+            QQC2.CheckBox {
+                id: repeat
+                text: "Repeat"
+                onToggled: page.configurationChanged()
+            }
+
+            QQC2.SpinBox {
+                id: repeatTimes
+                enabled: repeat.checked
+                from: 0
+                to: 999
+                editable: true
+                textFromValue: value => value === 0 ? "0 (until answered)" : value + " times"
+                valueFromText: text => parseInt(text) || 0
+                onValueModified: page.configurationChanged()
+            }
         }
 
         QQC2.SpinBox {
