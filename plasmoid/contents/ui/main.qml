@@ -307,7 +307,7 @@ PlasmoidItem {
         toolTipSubText = next ? [next.name, describeNext(next)].filter(text => text !== "").join(", ") : "No reminders";
     }
 
-    // "in 5 min", "in 2.5h, at 15:30", "in 3 days, friday at 09:00"
+    // "in 5 min", "in 2h 30m, at 15:30", "in 3 days, friday at 09:00"
     function describeNext(item) {
         if (item.stopwatch || item.undated) {
             return describeWhen(item);
@@ -333,7 +333,8 @@ PlasmoidItem {
             return "in " + minutes + " min";
         }
         if (minutes < 24 * 60) {
-            return "in " + Math.round(minutes / 6) / 10 + "h";
+            const rest = minutes % 60;
+            return "in " + Math.floor(minutes / 60) + "h" + (rest > 0 ? " " + pad(rest) + "m" : "");
         }
         const days = Math.round(minutes / 1440);
         return "in " + days + (days === 1 ? " day" : " days");
