@@ -1,4 +1,4 @@
-// Parser of "<time> [name]", "every <duration> [x4] [name]" and "start [name]", as typed in KRunner, in the list and in the notification.
+// Parser of "<time> [name]", "0 <name>", "every <duration> [x4] [name]" and "start [name]", as typed in KRunner, in the list and in the notification.
 #pragma once
 
 #include <QDateTime>
@@ -18,6 +18,7 @@ struct Result {
     qint64 every = 0; // msecs between the rounds of a repeating timer
     int rounds = 0; // how many of them, 0: no limit
     bool stopwatch = false;
+    bool undated = false; // no time yet, "due" is now
     QString error; // empty on success
 };
 
@@ -264,6 +265,12 @@ inline Result parse(const QString &input, const QDateTime &now = QDateTime::curr
         if (duration.seconds > maxYears * 366.0 * 86400 || duration.days > maxYears * 366) {
             return fail("Too far ahead");
         }
+        if (!repeating && duration.days == 0 && duration.seconds == 0) {
+            result.undated = true;
+            result.due = now;
+            result.name = words.mid(pos).join(' ').left(500);
+            return result;
+        }
         result.due = now.addDays(duration.days).addMSecs(std::llround(duration.seconds * 1000));
         if (repeating) {
             result.every = duration.days * 86400000 + std::llround(duration.seconds * 1000);
@@ -288,6 +295,16 @@ inline Result parse(const QString &input, const QDateTime &now = QDateTime::curr
         return fail("Too far ahead");
     }
     result.name = words.mid(pos).join(' ').left(500);
+    return result;
+}
+
+// Parse a new entry. Without a time there has to be a name.
+inline Result parseEntry(const QString &input, const QDateTime &now = QDateTime::currentDateTime())
+{
+    Result result = parse(input, now);
+    if (result.undated && result.name.isEmpty()) {
+        result.error = "Without a time it needs a name";
+    }
     return result;
 }
 

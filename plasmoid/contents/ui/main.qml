@@ -76,6 +76,7 @@ PlasmoidItem {
                 panelClosed.restart();
             }
         }
+        onResized: size => root.call("SetPanelSize", "(s)", [new DBus.string(size.width + "x" + size.height)])
         onPinToggled: pinned => {
             panel.pinned = pinned;
             root.call("SetPanelPinned", "(s)", [new DBus.string(String(pinned))]);
@@ -89,17 +90,17 @@ PlasmoidItem {
     }
 
     function setPanelOpen(open) {
-        panel.visible = open;
+        if (open) {
+            panel.open();
+        } else {
+            panel.visible = false;
+        }
         panelOpen = open;
     }
 
     onPanelOpenChanged: {
         if (panelOpen) {
             return;
-        }
-        const size = panel.savedSize;
-        if (size.width > 0) {
-            call("SetPanelSize", "(s)", [new DBus.string(Math.round(size.width) + "x" + Math.round(size.height))]);
         }
         if (undoCount > 0) {
             undoCount = 0;
@@ -178,9 +179,9 @@ PlasmoidItem {
         urgencyColor = "";
     }
 
-    // Repeating timers and stopwatches have no colors.
+    // Repeating timers, stopwatches and those without a time have no colors.
     function isPlain(item) {
-        return !item.stopwatch && item.repeat === "";
+        return !item.stopwatch && !item.undated && item.repeat === "";
     }
 
     // Color of the closest limit that was crossed, "" if none was.
@@ -214,8 +215,8 @@ PlasmoidItem {
         });
     }
 
-    function setTime(id, text, callback) {
-        call("SetTime", "(is)", [new DBus.int32(id), new DBus.string(text)], callback);
+    function edit(id, name, time, callback) {
+        call("Edit", "(iss)", [new DBus.int32(id), new DBus.string(name), new DBus.string(time)], callback);
     }
 
     function setNoisy(id, noisy) {
@@ -266,7 +267,8 @@ PlasmoidItem {
                 repeat: item.repeat,
                 stopwatch: item.stopwatch,
                 elapsed: item.elapsed,
-                since: item.since
+                since: item.since,
+                undated: item.undated
             };
             let current = position;
             while (current < reminders.count && reminders.get(current).reminderId !== item.id) {
@@ -286,8 +288,8 @@ PlasmoidItem {
         }
         ++revision;
         updateUrgency();
-        // The next reminder, a stopwatch only when there is nothing else.
-        const next = list.find(item => !item.stopwatch) ?? list[0];
+        // The next reminder, one that does not wait for its time only when there is nothing else.
+        const next = list.find(item => !item.stopwatch && !item.undated) ?? list[0];
         toolTipSubText = next ? [next.name, describeWhen(next)].filter(text => text !== "").join(", ") : "No reminders";
     }
 
@@ -297,6 +299,9 @@ PlasmoidItem {
 
     // Text of the "Time left" column, for a stopwatch the time it has counted
     function describeTime(item, now) {
+        if (item.undated) {
+            return "-";
+        }
         if (item.stopwatch) {
             return describeElapsed(item.elapsed >= 0 ? item.elapsed : now - item.due);
         }
@@ -309,6 +314,9 @@ PlasmoidItem {
 
     // Text of the "Due" column
     function describeWhen(item) {
+        if (item.undated) {
+            return "not set";
+        }
         if (item.stopwatch) {
             return item.elapsed >= 0 ? "paused" : "since " + describeDue(item.since).replace("today at ", "");
         }

@@ -15,6 +15,7 @@ ColumnLayout {
     required property bool stopwatch
     required property double elapsed
     required property double since
+    required property bool undated
 
     property var applet
     property double now
@@ -116,7 +117,7 @@ ColumnLayout {
             ActionButton {
                 visible: !row.stopwatch
                 icon.name: "document-edit-symbolic"
-                text: "Change time"
+                text: "Edit"
                 checked: row.edited
                 onClicked: row.reminderList.editedId = row.edited ? 0 : row.reminderId
             }
@@ -141,7 +142,7 @@ ColumnLayout {
         active: row.edited
         visible: active
 
-        sourceComponent: RowLayout {
+        sourceComponent: GridLayout {
             id: editor
 
             // Result of the daemon's Preview: a description or "!error"
@@ -149,12 +150,12 @@ ColumnLayout {
 
             // A repeating timer keeps repeating: only the interval is typed.
             function entered() {
-                const text = field.text.trim();
+                const text = timeField.text.trim();
                 return row.repeat !== "" && text !== "" && !/^every\b/i.test(text) ? "every " + text : text;
             }
 
             function save() {
-                row.applet.setTime(row.reminderId, entered(), error => {
+                row.applet.edit(row.reminderId, nameField.text, entered(), error => {
                     if (error) {
                         editor.preview = "!" + error;
                     } else {
@@ -163,10 +164,23 @@ ColumnLayout {
                 });
             }
 
-            spacing: Kirigami.Units.largeSpacing
+            columns: 3
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: 0
 
             PlasmaComponents.TextField {
-                id: field
+                id: nameField
+                Layout.fillWidth: true
+                placeholderText: "Name"
+                maximumLength: 500
+                onAccepted: editor.save()
+                Keys.onEscapePressed: row.reminderList.editedId = 0
+                // Not a binding: typing must not be lost when the list changes.
+                Component.onCompleted: text = row.name
+            }
+
+            PlasmaComponents.TextField {
+                id: timeField
                 Layout.preferredWidth: Kirigami.Units.gridUnit * 10
                 placeholderText: row.repeat !== "" ? "10m, 5m x4" : "15m, 18:30, friday 9:00"
                 onTextChanged: {
@@ -186,21 +200,26 @@ ColumnLayout {
                 Component.onCompleted: forceActiveFocus()
             }
 
-            PlasmaComponents.Label {
-                Layout.fillWidth: true
-                readonly property bool isError: editor.preview.startsWith("!")
-                text: isError ? editor.preview.slice(1) : editor.preview
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font: Kirigami.Theme.smallFont
-                color: isError ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
-            }
-
             ActionButton {
                 icon.name: "dialog-ok-symbolic"
                 text: "Save"
-                enabled: editor.preview !== "" && !editor.preview.startsWith("!")
+                enabled: !editor.preview.startsWith("!")
                 onClicked: editor.save()
+            }
+
+            // Always there, so that the list does not jump.
+            PlasmaComponents.Label {
+                Layout.columnSpan: 3
+                Layout.fillWidth: true
+                Layout.bottomMargin: Kirigami.Units.smallSpacing
+                readonly property bool isError: editor.preview.startsWith("!")
+                text: isError ? editor.preview.slice(1) : editor.preview || "An empty time stays as it is"
+                horizontalAlignment: Text.AlignRight
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font: Kirigami.Theme.smallFont
+                opacity: editor.preview ? 1 : 0.6
+                color: isError ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
             }
         }
     }

@@ -145,7 +145,7 @@ QString setAlwaysOnTop(bool enabled)
     return write("alwaysOnTop", enabled);
 }
 
-// The panel of the tray icon: whether it stays open and its size, "620x440".
+// The panel of the tray icon: whether it stays open and its size, "650x440".
 bool panelPinned()
 {
     return QSettings(configDir + "/remindrc", QSettings::IniFormat).value("panelPinned", false).toBool();
@@ -164,14 +164,15 @@ QString checkPanelSize(const QString &size)
 
 QString panelSize()
 {
-    const QString size = QSettings(configDir + "/remindrc", QSettings::IniFormat).value("panelSize").toString();
-    return checkPanelSize(size).isEmpty() ? size : "620x440";
+    // Not "panelSize": the first version saved a size there that nobody chose.
+    const QString size = QSettings(configDir + "/remindrc", QSettings::IniFormat).value("panelUserSize").toString();
+    return checkPanelSize(size).isEmpty() ? size : "650x440";
 }
 
 QString setPanelSize(const QString &size)
 {
     const QString error = checkPanelSize(size);
-    return error.isEmpty() && size != panelSize() ? write("panelSize", size) : error;
+    return error.isEmpty() && size != panelSize() ? write("panelUserSize", size) : error;
 }
 
 // Colors of the tray icon and of the list, used when less than "minutes" are
@@ -253,6 +254,9 @@ struct Reminder {
     qint64 elapsed = -1; // msecs when paused, -1: running
     QDateTime since; // when it was started or reset
 
+    // No time yet, it only waits on the list. "due" is when it was added.
+    bool undated = false;
+
     // "every 5m, 2/4", empty for anything else than a repeating timer
     QString describeRepeat() const
     {
@@ -306,6 +310,10 @@ public:
             if (a.stopwatch != b.stopwatch) {
                 return a.stopwatch;
             }
+            // Those without a time go last, in the order they were added.
+            if (a.undated != b.undated) {
+                return b.undated;
+            }
             return a.stopwatch ? a.since < b.since : a.due < b.due;
         });
         return all;
@@ -321,7 +329,7 @@ public:
 
     QString add(const QString &text)
     {
-        const auto parsed = timeparse::parse(text);
+        const auto parsed = timeparse::parseEntry(text);
         if (!parsed.error.isEmpty()) {
             return parsed.error;
         }
@@ -333,6 +341,7 @@ public:
         item.every = parsed.every;
         item.rounds = parsed.rounds;
         item.stopwatch = parsed.stopwatch;
+        item.undated = parsed.undated;
         item.since = parsed.stopwatch ? parsed.due : QDateTime();
         return replace(item);
     }
@@ -343,14 +352,36 @@ public:
         if (!item) {
             return "No such reminder";
         }
-        if (item->stopwatch) {
+        if (text.trimmed().isEmpty()) {
+            return "No time given";
+        }
+        return edit(id, item->name, text);
+    }
+
+    // An empty time leaves the time as it is.
+    QString edit(int id, const QString &name, const QString &text)
+    {
+        auto item = find(id);
+        if (!item) {
+            return "No such reminder";
+        }
+        const bool sameTime = text.trimmed().isEmpty();
+        if (item->stopwatch && !sameTime) {
             return "A stopwatch has no time to set";
         }
-        const auto parsed = timeparse::parseTimeOnly(text);
+        const auto parsed = sameTime ? timeparse::Result() : timeparse::parseTimeOnly(text);
         if (!parsed.error.isEmpty()) {
             return parsed.error;
         }
+        item->name = name.simplified().left(500);
+        if (item->name.isEmpty() && (sameTime ? item->undated : parsed.undated)) {
+            return "Without a time it needs a name";
+        }
+        if (sameTime) {
+            return replace(*item);
+        }
         item->due = parsed.due;
+        item->undated = parsed.undated;
         item->noisy = item->noisy || parsed.noisy;
         item->fired = false;
         // A new interval starts from the first round, with the old limit
@@ -513,6 +544,7 @@ private:
             item.rounds = object["rounds"].toInt();
             item.round = object["round"].toInt(1);
             item.stopwatch = object["stopwatch"].toBool();
+            item.undated = object["undated"].toBool();
             item.elapsed = object["elapsed"].toInteger(-1);
             item.since = QDateTime::fromMSecsSinceEpoch(object["since"].toInteger());
             if (item.id > 0 && object["due"].toInteger() > 0) {
@@ -542,6 +574,9 @@ private:
                 object["elapsed"] = item.elapsed;
                 object["since"] = item.since.toMSecsSinceEpoch();
             }
+            if (item.undated) {
+                object["undated"] = true;
+            }
             array.append(object);
         }
         QDir().mkpath(QFileInfo(m_path).path());
@@ -562,7 +597,7 @@ private:
         qint64 next = 0;
         for (const Reminder &item : std::as_const(m_items)) {
             const qint64 due = item.due.toMSecsSinceEpoch();
-            if (!item.fired && !item.stopwatch && (next == 0 || due < next)) {
+            if (!item.fired && !item.stopwatch && !item.undated && (next == 0 || due < next)) {
                 next = due;
             }
         }
@@ -580,7 +615,7 @@ private:
         const auto now = QDateTime::currentDateTime();
         QList<Reminder> due;
         for (Reminder &item : m_items) {
-            if (item.fired || item.stopwatch || item.due > now) {
+            if (item.fired || item.stopwatch || item.undated || item.due > now) {
                 continue;
             }
             if (item.every > 0) {
@@ -1081,7 +1116,7 @@ public Q_SLOTS:
 
         const QString text = match.captured(1).trimmed();
         if (text.isEmpty()) {
-            QList<RunnerMatch> rows{makeRow("hint", "rmd <time> [name]", "10, 1h30m, 15:30, friday 9:00, 23.01 20:00; every 5m x4; start; -n for sound")};
+            QList<RunnerMatch> rows{makeRow("hint", "rmd <time> [name]", "10, 1h30m, 15:30, friday 9:00, 23.01 20:00; every 5m x4; start; 0 for no time; -n for sound")};
             const auto now = QDateTime::currentDateTime();
             for (const Reminder &item : m_reminders.list()) {
                 auto row = makeRow(QString("item:%1").arg(item.id), withName(describe(item, now), item.name), {});
@@ -1093,13 +1128,15 @@ public Q_SLOTS:
         }
 
         const auto now = QDateTime::currentDateTime();
-        const auto parsed = timeparse::parse(text, now);
+        const auto parsed = timeparse::parseEntry(text, now);
         if (!parsed.error.isEmpty()) {
             return {makeRow("hint", parsed.error, "Examples: 10, 1h30m, 15:30, friday 9:00, 23.01 20:00")};
         }
         // The time comes first: KRunner may cut the text or hide the subtext.
         QString title = "in " + timeparse::describeLeft(now.msecsTo(parsed.due)) + ", " + timeparse::describeDay(parsed.due, now);
-        if (parsed.stopwatch) {
+        if (parsed.undated) {
+            title = "no time yet";
+        } else if (parsed.stopwatch) {
             title = "start a stopwatch";
         } else if (parsed.every > 0) {
             title = describeEvery(parsed) + ", first " + timeparse::describeDay(parsed.due, now);
@@ -1132,6 +1169,9 @@ private:
 
     static QString describe(const Reminder &item, const QDateTime &now)
     {
+        if (item.undated) {
+            return "no time yet";
+        }
         if (item.stopwatch) {
             const bool paused = item.elapsed >= 0;
             return "stopwatch, " + timeparse::describeLeft(paused ? item.elapsed : item.due.msecsTo(now)) + (paused ? ", paused" : "");
@@ -1178,10 +1218,10 @@ public:
     }
 
 public Q_SLOTS:
-    // JSON, stopwatches, then the rest, soonest first. Times are in ms, "due" and "since"
-    // are unix times:
+    // JSON, stopwatches, then the rest, soonest first, then those without a time.
+    // Times are in ms, "due" and "since" are unix times:
     // [{"id", "name", "due", "noisy", "fired", "repeat" ("every 5m, 2/4" or ""),
-    //   "stopwatch", "elapsed" (-1 when not paused), "since"}]
+    //   "stopwatch", "elapsed" (-1 when not paused), "since", "undated"}]
     QString List()
     {
         QJsonArray array;
@@ -1196,6 +1236,7 @@ public Q_SLOTS:
                 {"stopwatch", item.stopwatch},
                 {"elapsed", item.elapsed},
                 {"since", item.stopwatch ? item.since.toMSecsSinceEpoch() : 0},
+                {"undated", item.undated},
             });
         }
         return QJsonDocument(array).toJson(QJsonDocument::Compact);
@@ -1208,6 +1249,9 @@ public Q_SLOTS:
         const auto parsed = timeparse::parseTimeOnly(time, now);
         if (!parsed.error.isEmpty()) {
             return "!" + parsed.error;
+        }
+        if (parsed.undated) {
+            return "no time";
         }
         if (parsed.every > 0) {
             return describeEvery(parsed);
@@ -1224,6 +1268,12 @@ public Q_SLOTS:
     QString SetTime(int id, const QString &time)
     {
         return m_reminders.setTime(id, time);
+    }
+
+    // An empty time leaves the time as it is.
+    QString Edit(int id, const QString &name, const QString &time)
+    {
+        return m_reminders.edit(id, name, time);
     }
 
     QString SetNoisy(int id, bool noisy)

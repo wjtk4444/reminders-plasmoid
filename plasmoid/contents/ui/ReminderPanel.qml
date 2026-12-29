@@ -21,6 +21,33 @@ PlasmaCore.AppletPopup {
     property size savedSize: Qt.size(0, 0)
 
     signal pinToggled(bool pinned)
+    signal resized(size size)
+
+    // Size of the window as set here. A different one comes from the user.
+    property size givenSize: Qt.size(0, 0)
+
+    function setSize(newWidth, newHeight) {
+        width = Math.max(minimumWidth, newWidth);
+        height = Math.max(minimumHeight, newHeight);
+        givenSize = Qt.size(width, height);
+    }
+
+    function open() {
+        if (!visible) {
+            const screen = list.Screen;
+            setSize(Math.min(savedSize.width + leftPadding + rightPadding, screen.width * 0.95),
+                Math.min(savedSize.height + topPadding + bottomPadding, screen.height * 0.95));
+        }
+        visible = true;
+    }
+
+    minimumWidth: Math.ceil(Math.max(620, list.tightWidth) + leftPadding + rightPadding)
+    minimumHeight: Math.ceil(440 + topPadding + bottomPadding)
+    onMinimumWidthChanged: {
+        if (visible && width < minimumWidth) {
+            setSize(minimumWidth, height);
+        }
+    }
 
     readonly property bool floatingPanel: Plasmoid.containmentDisplayHints & PlasmaCore.Types.ContainmentPrefersFloatingApplets
 
@@ -45,33 +72,30 @@ PlasmaCore.AppletPopup {
     onVisibleChanged: {
         if (visible) {
             requestActivate();
+        } else if (width !== givenSize.width || height !== givenSize.height) {
+            savedSize = Qt.size(Math.round(list.width), Math.round(list.height));
+            resized(savedSize);
         }
     }
 
-    mainItem: ReminderList {
+    // Not the mainItem: the window would go back to the size preferred by it
+    // on any change inside, also while the user resizes it.
+    ReminderList {
         id: list
+
+        anchors {
+            fill: parent
+            leftMargin: panel.leftPadding
+            rightMargin: panel.rightPadding
+            topMargin: panel.topPadding
+            bottomMargin: panel.bottomPadding
+        }
 
         applet: panel.applet
         shown: panel.visible
         canUndo: true
         focus: true
         enabled: panel.visible
-
-        Layout.minimumWidth: Math.max(620, tightWidth)
-        Layout.minimumHeight: 440
-        // The popup goes back to the preferred size on any change of the
-        // layout, so this has to follow when the user resizes it.
-        Layout.preferredWidth: panel.savedSize.width
-        Layout.preferredHeight: panel.savedSize.height
-        // Later, when both the width and the height are up to date.
-        onWidthChanged: Qt.callLater(followSize)
-        onHeightChanged: Qt.callLater(followSize)
-
-        function followSize() {
-            if (panel.visible && width >= Layout.minimumWidth && height >= Layout.minimumHeight) {
-                panel.savedSize = Qt.size(width, height);
-            }
-        }
 
         Keys.onEscapePressed: panel.applet.setPanelOpen(false)
 
@@ -121,22 +145,21 @@ PlasmaCore.AppletPopup {
                 }
             }
         }
+    }
 
-        // The line between the popup and the panel, as other popups have.
-        KSvg.SvgItem {
-            readonly property int location: Plasmoid.location
-            readonly property bool horizontal: location === PlasmaCore.Types.TopEdge || location === PlasmaCore.Types.BottomEdge
+    // The line between the popup and the panel, as other popups have.
+    KSvg.SvgItem {
+        readonly property int location: Plasmoid.location
+        readonly property bool horizontal: location === PlasmaCore.Types.TopEdge || location === PlasmaCore.Types.BottomEdge
 
-            parent: panel.contentItem
-            visible: !panel.margin && (horizontal || location === PlasmaCore.Types.LeftEdge || location === PlasmaCore.Types.RightEdge)
-            z: 999
-            x: location === PlasmaCore.Types.RightEdge ? parent.width - 1 : 0
-            y: location === PlasmaCore.Types.BottomEdge ? parent.height - 1 : 0
-            width: horizontal ? parent.width : 1
-            height: horizontal ? 1 : parent.height
-            imagePath: "widgets/line"
-            elementId: horizontal ? "horizontal-line" : "vertical-line"
-        }
+        visible: !panel.margin && (horizontal || location === PlasmaCore.Types.LeftEdge || location === PlasmaCore.Types.RightEdge)
+        z: 999
+        x: location === PlasmaCore.Types.RightEdge ? parent.width - 1 : 0
+        y: location === PlasmaCore.Types.BottomEdge ? parent.height - 1 : 0
+        width: horizontal ? parent.width : 1
+        height: horizontal ? 1 : parent.height
+        imagePath: "widgets/line"
+        elementId: horizontal ? "horizontal-line" : "vertical-line"
     }
 
     component HeaderButton: PlasmaComponents.ToolButton {

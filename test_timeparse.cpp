@@ -56,7 +56,6 @@ int main()
         {"-n", ""},
         {"tea", ""},
         {"5x", ""},
-        {"0", ""},
         {"25:00", ""},
         {"12:75", ""},
         {"31.02", ""},
@@ -115,6 +114,29 @@ int main()
                    qPrintable(result.error));
         }
     }
-    printf("[%s] %zu cases, %d failed\n", failed ? "!" : "x", std::size(cases) + std::size(repeating), failed);
+    // Without a time: only with a name, and never for a repeating timer
+    const struct {
+        const char *input;
+        bool entry; // accepted as a new entry
+        bool time; // accepted when changing a time
+        const char *name = "";
+    } undated[]{
+        {"0 milk", true, false, "milk"},
+        {"0m -n buy milk", true, false, "buy milk"},
+        {"0", false, true},
+        {"0 min", false, true},
+        {"every 0 milk", false, false},
+    };
+    for (const auto &test : undated) {
+        const auto entry = timeparse::parseEntry(test.input, now);
+        const auto time = timeparse::parseTimeOnly(test.input, now);
+        const bool ok = entry.error.isEmpty() == test.entry && time.error.isEmpty() == test.time
+            && (!test.entry || (entry.undated && entry.name == test.name));
+        if (!ok) {
+            ++failed;
+            printf("[!] \"%s\": got \"%s\" / \"%s\"\n", test.input, qPrintable(entry.error), qPrintable(time.error));
+        }
+    }
+    printf("[%s] %zu cases, %d failed\n", failed ? "!" : "x", std::size(cases) + std::size(repeating) + std::size(undated), failed);
     return failed != 0;
 }
