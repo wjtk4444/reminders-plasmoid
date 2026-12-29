@@ -150,7 +150,10 @@ PlasmoidItem {
         interval: 1000
         repeat: true
         running: reminders.count > 0
-        onTriggered: root.updateUrgency()
+        onTriggered: {
+            root.updateUrgency();
+            root.updateToolTip();
+        }
     }
 
     function openWindow() {
@@ -288,9 +291,52 @@ PlasmoidItem {
         }
         ++revision;
         updateUrgency();
-        // The next reminder, one that does not wait for its time only when there is nothing else.
-        const next = list.find(item => !item.stopwatch && !item.undated) ?? list[0];
-        toolTipSubText = next ? [next.name, describeWhen(next)].filter(text => text !== "").join(", ") : "No reminders";
+        updateToolTip();
+    }
+
+    // The next reminder, one that does not wait for its time only when there is nothing else.
+    function updateToolTip() {
+        let next = reminders.count > 0 ? reminders.get(0) : null;
+        for (let i = 0; i < reminders.count; ++i) {
+            const item = reminders.get(i);
+            if (!item.stopwatch && !item.undated) {
+                next = item;
+                break;
+            }
+        }
+        toolTipSubText = next ? [next.name, describeNext(next)].filter(text => text !== "").join(", ") : "No reminders";
+    }
+
+    // "in 5 min", "in 2.5h, at 15:30", "in 3 days, friday at 09:00"
+    function describeNext(item) {
+        if (item.stopwatch || item.undated) {
+            return describeWhen(item);
+        }
+        if (item.repeat !== "") {
+            return (item.fired ? "done" : describeIn(Math.max(item.due - Date.now(), 1))) + ", " + item.repeat;
+        }
+        const left = item.due - Date.now();
+        if (left <= 0) {
+            return "overdue";
+        }
+        // Up to an hour the time left says it all.
+        return left <= 59 * 60000 ? describeIn(left) : describeIn(left) + ", " + describeDue(item.due).replace("today ", "");
+    }
+
+    function describeIn(msecs) {
+        const seconds = Math.ceil(msecs / 1000);
+        const minutes = Math.ceil(seconds / 60);
+        if (seconds < 60) {
+            return "in " + seconds + " s";
+        }
+        if (minutes < 60) {
+            return "in " + minutes + " min";
+        }
+        if (minutes < 24 * 60) {
+            return "in " + Math.round(minutes / 6) / 10 + "h";
+        }
+        const days = Math.round(minutes / 1440);
+        return "in " + days + (days === 1 ? " day" : " days");
     }
 
     function pad(number) {
