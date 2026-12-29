@@ -1,7 +1,6 @@
 import QtQuick
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
-import org.kde.kirigami as Kirigami
 import org.kde.plasma.workspace.dbus as DBus
 
 PlasmoidItem {
@@ -20,8 +19,12 @@ PlasmoidItem {
     property var colors: []
     onColorsChanged: updateUrgency()
 
-    // How many deleted reminders can be brought back, until the popup closes.
+    // How many deleted reminders can be brought back, until the panel closes.
     property int undoCount: 0
+
+    // Whether the panel is open, or was a moment ago: a click on the icon also
+    // takes the focus away and closes it, and should not open it again.
+    property bool panelOpen: false
 
     // The list in a window of its own, null when it is closed.
     property var listWindow: null
@@ -30,19 +33,11 @@ PlasmoidItem {
     Plasmoid.icon: "chronometer-symbolic"
     Plasmoid.status: reminders.count > 0 || undoCount > 0 ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
 
-    // High priority: buttons next to the pin in the tray popup.
+    // The menu of the icon
     Plasmoid.contextualActions: [
-        PlasmaCore.Action {
-            text: "Undo delete"
-            icon.name: "edit-undo-symbolic"
-            priority: PlasmaCore.Action.HighPriority
-            visible: root.undoCount > 0
-            onTriggered: root.undo()
-        },
         PlasmaCore.Action {
             text: "Open in a window"
             icon.name: "window-new-symbolic"
-            priority: PlasmaCore.Action.HighPriority
             onTriggered: root.openWindow()
         }
     ]
@@ -50,18 +45,66 @@ PlasmoidItem {
     toolTipMainText: "Reminders"
     toolTipSubText: ""
 
-    switchWidth: Kirigami.Units.gridUnit * 12
-    switchHeight: Kirigami.Units.gridUnit * 6
-
     compactRepresentation: TrayIcon {
         applet: root
     }
 
-    fullRepresentation: ReminderList {
+    // Always the icon, also with a lot of room.
+    preferredRepresentation: compactRepresentation
+
+    // Not used: the popup of the tray is replaced with a panel of our own.
+    fullRepresentation: Item {
+    }
+    activationTogglesExpanded: false
+    Plasmoid.onActivated: setPanelOpen(!panelOpen)
+    onExpandedChanged: {
+        if (expanded) {
+            Qt.callLater(() => {
+                expanded = false;
+                setPanelOpen(true);
+            });
+        }
+    }
+
+    ReminderPanel {
+        id: panel
         applet: root
         model: reminders
-        shown: root.expanded
-        canUndo: true
+        visualParent: root.compactRepresentationItem ?? root
+        onVisibleChanged: {
+            if (!visible) {
+                panelClosed.restart();
+            }
+        }
+        onPinToggled: pinned => {
+            panel.pinned = pinned;
+            root.call("SetPanelPinned", "(s)", [new DBus.string(String(pinned))]);
+        }
+    }
+
+    Timer {
+        id: panelClosed
+        interval: 100
+        onTriggered: root.panelOpen = panel.visible
+    }
+
+    function setPanelOpen(open) {
+        panel.visible = open;
+        panelOpen = open;
+    }
+
+    onPanelOpenChanged: {
+        if (panelOpen) {
+            return;
+        }
+        const size = panel.savedSize;
+        if (size.width > 0) {
+            call("SetPanelSize", "(s)", [new DBus.string(Math.round(size.width) + "x" + Math.round(size.height))]);
+        }
+        if (undoCount > 0) {
+            undoCount = 0;
+            call("ForgetRemoved", "", []);
+        }
     }
 
     Component {
@@ -110,7 +153,7 @@ PlasmoidItem {
     }
 
     function openWindow() {
-        expanded = false;
+        setPanelOpen(false);
         if (listWindow) {
             listWindow.requestActivate();
             return;
@@ -205,12 +248,6 @@ PlasmoidItem {
         });
     }
 
-    onExpandedChanged: {
-        if (!expanded && undoCount > 0) {
-            undoCount = 0;
-            call("ForgetRemoved", "", []);
-        }
-    }
 
     function preview(text, callback) {
         call("Preview", "(s)", [new DBus.string(text)], callback);
@@ -330,6 +367,11 @@ PlasmoidItem {
 
     Component.onCompleted: {
         call("ForgetRemoved", "", []); // left by a plasmashell that is gone
+        call("PanelPinned", "", [], pinned => panel.pinned = pinned === "true");
+        call("PanelSize", "", [], text => {
+            const [width, height] = text.split("x").map(Number);
+            panel.savedSize = Qt.size(width, height);
+        });
         call("Colors", "", [], list => colors = JSON.parse(list));
         call("List", "", [], update);
     }

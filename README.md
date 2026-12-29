@@ -27,7 +27,9 @@ The rounds of a repeating timer follow each other without waiting for an answer.
 
 Closing a notification with "Close" (or a click, see the settings) or X finishes the reminder. It stays on screen until then.
 
-"Undo delete" next to the pin brings back what was deleted since the popup was opened.
+A click on the icon opens a panel with a size and a pin of its own, apart from the other popups of the tray. Drag its edge to resize it.
+
+"Undo delete" next to the pin brings back what was deleted since the panel was opened.
 
 The window button next to it opens the list in a window of its own, above the others unless turned off in the settings. It closes with the last reminder and when minimized.
 

@@ -145,6 +145,35 @@ QString setAlwaysOnTop(bool enabled)
     return write("alwaysOnTop", enabled);
 }
 
+// The panel of the tray icon: whether it stays open and its size, "620x440".
+bool panelPinned()
+{
+    return QSettings(configDir + "/remindrc", QSettings::IniFormat).value("panelPinned", false).toBool();
+}
+
+QString setPanelPinned(bool enabled)
+{
+    return write("panelPinned", enabled);
+}
+
+QString checkPanelSize(const QString &size)
+{
+    static const QRegularExpression pattern("^[1-9][0-9]{1,4}x[1-9][0-9]{1,4}$");
+    return pattern.match(size).hasMatch() ? QString() : "Not a size: " + size;
+}
+
+QString panelSize()
+{
+    const QString size = QSettings(configDir + "/remindrc", QSettings::IniFormat).value("panelSize").toString();
+    return checkPanelSize(size).isEmpty() ? size : "620x440";
+}
+
+QString setPanelSize(const QString &size)
+{
+    const QString error = checkPanelSize(size);
+    return error.isEmpty() && size != panelSize() ? write("panelSize", size) : error;
+}
+
 // Colors of the tray icon and of the list, used when less than "minutes" are
 // left. The last one is for overdue reminders.
 const QString defaultColors = R"([{"active":true,"minutes":10,"color":"#f0d000"},)"
@@ -1276,6 +1305,26 @@ public Q_SLOTS:
         // An open window follows at once.
         Q_EMIT AlwaysOnTopChanged(AlwaysOnTop());
         return error;
+    }
+
+    QString PanelPinned()
+    {
+        return settings::panelPinned() ? "true" : "false";
+    }
+
+    QString SetPanelPinned(const QString &enabled)
+    {
+        return settings::setPanelPinned(enabled == "true");
+    }
+
+    QString PanelSize()
+    {
+        return settings::panelSize();
+    }
+
+    QString SetPanelSize(const QString &size)
+    {
+        return settings::setPanelSize(size);
     }
 
     // JSON: [{"active", "minutes", "color" ("#rrggbb")}], 4 of them, the last one for overdue

@@ -13,7 +13,7 @@ Window {
 
     title: "Reminder list"
     color: background.color
-    // Otherwise it would belong to the tray popup and hide with it.
+    // Otherwise it would belong to the panel and hide with it.
     transientParent: null
     minimumWidth: list.Layout.minimumWidth
     minimumHeight: list.Layout.minimumHeight

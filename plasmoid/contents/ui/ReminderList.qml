@@ -13,7 +13,7 @@ PlasmaExtras.Representation {
     // Whether somebody can see the list: the clock stops when not.
     property bool shown: true
 
-    // Whether there is a button to undo a delete: only in the popup.
+    // Whether there is a button to undo a delete: only in the panel.
     property bool canUndo: false
 
     // Reminder being edited, 0 if none.
@@ -50,8 +50,8 @@ PlasmaExtras.Representation {
     property real buttonWidth: 0 // set by the rows
     readonly property real columnSpacing: tight ? Kirigami.Units.largeSpacing : Kirigami.Units.largeSpacing * 2
 
-    // When there is little room for the name, "Due" takes two lines. The tray
-    // popup can be this narrow.
+    // When there is little room for the name, "Due" takes two lines. The
+    // separate window can be this narrow.
     readonly property real wideWidth: nameWidth("Urodziny dziadka") + leftWidth + wideDueWidth + actionsWidth
         + 6 * Kirigami.Units.largeSpacing + view.leftMargin + view.rightMargin
     readonly property real tightWidth: nameWidth("Urodziny") + leftWidth + tightDueWidth + actionsWidth

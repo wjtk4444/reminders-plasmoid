@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
+import org.kde.ksvg as KSvg
 import org.kde.kirigami as Kirigami
 
 // Like the default icon of a widget, but colored when a reminder is close.
@@ -27,6 +28,23 @@ Kirigami.Icon {
         }
     }
 
+    // The mark of an open popup, which the tray draws only for its own.
+    KSvg.FrameSvgItem {
+        anchors.fill: parent
+        z: -1
+        visible: icon.applet.panelOpen
+        imagePath: "widgets/tabbar"
+        prefix: {
+            const edges = {
+                [PlasmaCore.Types.LeftEdge]: "west",
+                [PlasmaCore.Types.TopEdge]: "north",
+                [PlasmaCore.Types.RightEdge]: "east"
+            };
+            const name = (edges[Plasmoid.location] ?? "south") + "-active-tab";
+            return hasElementPrefix(name) ? name : "active-tab";
+        }
+    }
+
     Accessible.name: applet.toolTipMainText
     Accessible.description: applet.toolTipSubText
     Accessible.role: Accessible.Button
@@ -34,11 +52,11 @@ Kirigami.Icon {
     MouseArea {
         id: mouseArea
 
-        property bool wasExpanded: false
+        property bool wasOpen: false
 
         anchors.fill: parent
         hoverEnabled: true
-        onPressed: wasExpanded = icon.applet.expanded
-        onClicked: icon.applet.expanded = !wasExpanded
+        onPressed: wasOpen = icon.applet.panelOpen
+        onClicked: icon.applet.setPanelOpen(!wasOpen)
     }
 }
