@@ -15,12 +15,13 @@ Window {
     color: background.color
     // Otherwise it would belong to the tray popup and hide with it.
     transientParent: null
-    width: list.Layout.preferredWidth
-    height: list.Layout.preferredHeight
     minimumWidth: list.Layout.minimumWidth
     minimumHeight: list.Layout.minimumHeight
 
     Component.onCompleted: {
+        // Only now: later the size is up to the user.
+        width = list.Layout.preferredWidth;
+        height = list.Layout.preferredHeight;
         if (identity.item) {
             identity.item.show(window, "io.github.wjtk4444.remind", "chronometer");
         } else {

@@ -24,14 +24,25 @@ ColumnLayout {
     readonly property bool paused: elapsed >= 0
     spacing: 0
 
+    component ActionButton: PlasmaComponents.ToolButton {
+        icon.width: Kirigami.Units.iconSizes.smallMedium
+        icon.height: Kirigami.Units.iconSizes.smallMedium
+        display: PlasmaComponents.AbstractButton.IconOnly
+        PlasmaComponents.ToolTip.text: text
+        PlasmaComponents.ToolTip.visible: hovered
+    }
+
     RowLayout {
         Layout.fillWidth: true
+        Layout.minimumHeight: row.reminderList.rowHeight
         spacing: row.reminderList.columnSpacing
 
         PlasmaComponents.Label {
             Layout.fillWidth: true
             text: row.name || "<unnamed>"
             textFormat: Text.PlainText
+            wrapMode: row.name ? Text.Wrap : Text.NoWrap
+            maximumLineCount: 2
             elide: Text.ElideRight
             font: row.name ? row.reminderList.nameFont : row.reminderList.unnamedFont
             opacity: row.name ? 1 : 0.6
@@ -60,9 +71,10 @@ ColumnLayout {
         }
 
         PlasmaComponents.Label {
+            readonly property string when: row.now > 0 ? row.applet.describeWhen(row) : ""
             Layout.preferredWidth: row.reminderList.dueWidth
             // Depends on the clock too: "tomorrow" turns into "today" at midnight.
-            text: row.now > 0 ? row.applet.describeWhen(row) : ""
+            text: row.reminderList.tight ? row.reminderList.inTwoLines(when) : when
             textFormat: Text.PlainText
             font: row.reminderList.timeFont
         }
@@ -79,55 +91,40 @@ ColumnLayout {
                 Layout.fillWidth: true
             }
 
-            PlasmaComponents.ToolButton {
+            ActionButton {
                 visible: row.stopwatch || (row.repeat !== "" && !row.fired)
                 icon.name: "view-refresh-symbolic"
-                display: PlasmaComponents.AbstractButton.IconOnly
                 text: row.stopwatch ? "Reset" : "Restart this round"
-                PlasmaComponents.ToolTip.text: text
-                PlasmaComponents.ToolTip.visible: hovered
                 onClicked: row.applet.reset(row.reminderId)
             }
 
-            PlasmaComponents.ToolButton {
+            ActionButton {
                 enabled: !row.stopwatch
                 icon.name: row.noisy ? "audio-volume-high-symbolic" : "audio-volume-muted-symbolic"
-                display: PlasmaComponents.AbstractButton.IconOnly
                 text: row.noisy ? "Sound on" : "Sound off"
                 opacity: row.stopwatch ? 0.25 : row.noisy ? 1 : 0.5
-                PlasmaComponents.ToolTip.text: text
-                PlasmaComponents.ToolTip.visible: hovered
                 onClicked: row.applet.setNoisy(row.reminderId, !row.noisy)
             }
 
-            PlasmaComponents.ToolButton {
+            ActionButton {
                 visible: row.stopwatch
                 icon.name: row.paused ? "media-playback-start-symbolic" : "media-playback-pause-symbolic"
-                display: PlasmaComponents.AbstractButton.IconOnly
                 text: row.paused ? "Resume" : "Pause"
-                PlasmaComponents.ToolTip.text: text
-                PlasmaComponents.ToolTip.visible: hovered
                 onClicked: row.applet.setPaused(row.reminderId, !row.paused)
             }
 
-            PlasmaComponents.ToolButton {
+            ActionButton {
                 visible: !row.stopwatch
                 icon.name: "document-edit-symbolic"
-                display: PlasmaComponents.AbstractButton.IconOnly
                 text: "Change time"
                 checked: row.edited
-                PlasmaComponents.ToolTip.text: text
-                PlasmaComponents.ToolTip.visible: hovered
                 onClicked: row.reminderList.editedId = row.edited ? 0 : row.reminderId
             }
 
-            PlasmaComponents.ToolButton {
+            ActionButton {
                 onImplicitWidthChanged: row.reminderList.buttonWidth = implicitWidth
                 icon.name: "edit-delete-symbolic"
-                display: PlasmaComponents.AbstractButton.IconOnly
                 text: "Delete"
-                PlasmaComponents.ToolTip.text: text
-                PlasmaComponents.ToolTip.visible: hovered
                 onClicked: {
                     if (row.reminderList.canUndo) {
                         row.applet.removeWithUndo(row.reminderId);
@@ -199,13 +196,10 @@ ColumnLayout {
                 color: isError ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
             }
 
-            PlasmaComponents.ToolButton {
+            ActionButton {
                 icon.name: "dialog-ok-symbolic"
-                display: PlasmaComponents.AbstractButton.IconOnly
                 text: "Save"
                 enabled: editor.preview !== "" && !editor.preview.startsWith("!")
-                PlasmaComponents.ToolTip.text: text
-                PlasmaComponents.ToolTip.visible: hovered
                 onClicked: editor.save()
             }
         }

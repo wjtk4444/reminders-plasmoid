@@ -27,32 +27,45 @@ PlasmaExtras.Representation {
 
     readonly property font nameFont: Qt.font({
         family: Kirigami.Theme.defaultFont.family,
-        pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
+        pointSize: Kirigami.Theme.defaultFont.pointSize * 1.3
     })
     readonly property font unnamedFont: Qt.font({
         family: nameFont.family,
-        pointSize: nameFont.pointSize,
+        pointSize: timeFont.pointSize,
         italic: true
     })
     // Digits of equal width, so that the countdown does not jitter.
     readonly property font timeFont: Qt.font({
         family: Kirigami.Theme.defaultFont.family,
-        pointSize: Kirigami.Theme.defaultFont.pointSize,
+        pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15,
         features: { "tnum": 1 }
     })
 
     // Columns as wide as what they show now. The name takes the rest.
     readonly property real leftWidth: columnWidth(leftTitle, item => applet.describeTime(item, now))
-    readonly property real dueWidth: columnWidth(dueTitle, item => applet.describeWhen(item))
+    readonly property real wideDueWidth: columnWidth(dueTitle, item => applet.describeWhen(item))
+    readonly property real tightDueWidth: columnWidth(dueTitle, item => inTwoLines(applet.describeWhen(item)))
+    readonly property real dueWidth: tight ? tightDueWidth : wideDueWidth
     readonly property real actionsWidth: 4 * buttonWidth
     property real buttonWidth: 0 // set by the rows
-    readonly property real otherWidth: leftWidth + dueWidth + actionsWidth + 3 * columnSpacing + view.leftMargin + view.rightMargin
-    readonly property real columnSpacing: Kirigami.Units.largeSpacing * 2
+    readonly property real columnSpacing: tight ? Kirigami.Units.largeSpacing : Kirigami.Units.largeSpacing * 2
 
-    Layout.minimumWidth: Math.max(Kirigami.Units.gridUnit * 18, Math.ceil(nameMetrics.advanceWidth("Urodziny dziadka")) + otherWidth)
+    // When there is little room for the name, "Due" takes two lines. The tray
+    // popup can be this narrow.
+    readonly property real wideWidth: nameWidth("Urodziny dziadka") + leftWidth + wideDueWidth + actionsWidth
+        + 6 * Kirigami.Units.largeSpacing + view.leftMargin + view.rightMargin
+    readonly property real tightWidth: nameWidth("Urodziny") + leftWidth + tightDueWidth + actionsWidth
+        + 3 * Kirigami.Units.largeSpacing + view.leftMargin + view.rightMargin
+    readonly property bool tight: width < wideWidth
+
+    readonly property real rowHeight: Kirigami.Units.gridUnit * 2.25
+
+    // A longer name goes on in a second line.
+    Layout.minimumWidth: Math.max(Kirigami.Units.gridUnit * 18, tightWidth)
     Layout.minimumHeight: Kirigami.Units.gridUnit * 8
-    Layout.preferredWidth: Math.max(Layout.minimumWidth, Math.ceil(nameMetrics.advanceWidth("Urodziny dziadka Jana")) + otherWidth)
-    Layout.preferredHeight: Kirigami.Units.gridUnit * 14
+    Layout.preferredWidth: Math.max(Layout.minimumWidth, wideWidth)
+    // Room for one more row, at least 3 and at most 7.
+    Layout.preferredHeight: Kirigami.Units.gridUnit * 2.5 + rowHeight * Math.max(3, Math.min(view.count + 1, 7))
 
     collapseMarginsHint: true
 
@@ -66,13 +79,22 @@ PlasmaExtras.Representation {
         font: list.timeFont
     }
 
+    function nameWidth(name) {
+        return Math.ceil(nameMetrics.advanceWidth(name));
+    }
+
+    // "today at 15:30" and "every 5m, 2/4"
+    function inTwoLines(text) {
+        return text.replace(" at ", "\nat ").replace(", ", "\n");
+    }
+
     function columnWidth(title, describe) {
         // Evaluated again on every change and every second.
         applet.revision;
         now;
         let width = title.implicitWidth;
         for (let i = 0; i < view.count; ++i) {
-            width = Math.max(width, timeMetrics.advanceWidth(describe(model.get(i))));
+            width = Math.max(width, ...describe(model.get(i)).split("\n").map(line => timeMetrics.advanceWidth(line)));
         }
         return Math.ceil(width);
     }
@@ -150,7 +172,7 @@ PlasmaExtras.Representation {
                 bottomMargin: Kirigami.Units.smallSpacing
                 leftMargin: Kirigami.Units.largeSpacing
                 rightMargin: Kirigami.Units.largeSpacing
-                spacing: Kirigami.Units.smallSpacing
+                spacing: 0
                 clip: true
 
                 delegate: ReminderRow {
