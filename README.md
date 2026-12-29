@@ -21,7 +21,7 @@ Reminders for Plasma 6: set from KRunner, listed in a system tray widget, shown 
 | `every 5m`, `every 1h30m x4` | repeating timer, without a limit or 4 rounds |
 | `start` | stopwatch |
 
-The rounds of a repeating timer follow each other without waiting for an answer. "Stop" in the notification ends the timer, closing the notification does not. Changing its time in the list changes the interval and starts from the first round. A stopwatch has pause and reset in the list.
+The rounds of a repeating timer follow each other without waiting for an answer. "Stop" in the notification ends the timer, closing the notification does not. Changing its time in the list changes the interval and starts from the first round, the reset button only starts the current round again. A stopwatch has pause and reset in the list.
 
 `-n` or `--noisy` turns the sound on. The same syntax works when changing the time in the widget and in "Postpone..." in the notification.
 

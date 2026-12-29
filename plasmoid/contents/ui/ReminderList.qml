@@ -37,7 +37,9 @@ PlasmaExtras.Representation {
     // Columns as wide as what they show now. The name takes the rest.
     readonly property real leftWidth: columnWidth(leftTitle, item => applet.describeTime(item, now))
     readonly property real dueWidth: columnWidth(dueTitle, item => applet.describeWhen(item))
-    property real actionsWidth: 0 // set by the rows
+    // The fourth button is there only for repeating timers.
+    readonly property real actionsWidth: buttonWidth * (hasRepeating() ? 4 : 3)
+    property real buttonWidth: 0 // set by the rows
     readonly property real otherWidth: leftWidth + dueWidth + actionsWidth + 3 * columnSpacing + view.leftMargin + view.rightMargin
     readonly property real columnSpacing: Kirigami.Units.largeSpacing * 2
 
@@ -56,6 +58,16 @@ PlasmaExtras.Representation {
     FontMetrics {
         id: timeMetrics
         font: list.timeFont
+    }
+
+    function hasRepeating() {
+        applet.revision;
+        for (let i = 0; i < view.count; ++i) {
+            if (model.get(i).repeat !== "") {
+                return true;
+            }
+        }
+        return false;
     }
 
     function columnWidth(title, describe) {

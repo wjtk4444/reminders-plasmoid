@@ -45,8 +45,8 @@ ColumnLayout {
 
         Kirigami.Icon {
             visible: row.repeat !== "" || row.stopwatch
-            Layout.preferredWidth: Kirigami.Units.iconSizes.small
-            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+            Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+            Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
             source: row.stopwatch ? "chronometer-symbolic" : "media-playlist-repeat-symbolic"
             opacity: 0.7
         }
@@ -70,7 +70,22 @@ ColumnLayout {
         RowLayout {
             id: buttons
             spacing: 0
-            onImplicitWidthChanged: row.reminderList.actionsWidth = implicitWidth
+            Layout.preferredWidth: row.reminderList.actionsWidth
+
+            // Keeps the buttons to the right, in the same columns in every row.
+            Item {
+                Layout.fillWidth: true
+            }
+
+            PlasmaComponents.ToolButton {
+                visible: row.repeat !== "" && !row.fired
+                icon.name: "view-refresh-symbolic"
+                display: PlasmaComponents.AbstractButton.IconOnly
+                text: "Restart this round"
+                PlasmaComponents.ToolTip.text: text
+                PlasmaComponents.ToolTip.visible: hovered
+                onClicked: row.applet.reset(row.reminderId)
+            }
 
             PlasmaComponents.ToolButton {
                 visible: row.stopwatch
@@ -115,6 +130,7 @@ ColumnLayout {
             }
 
             PlasmaComponents.ToolButton {
+                onImplicitWidthChanged: row.reminderList.buttonWidth = implicitWidth
                 icon.name: "edit-delete-symbolic"
                 display: PlasmaComponents.AbstractButton.IconOnly
                 text: "Delete"

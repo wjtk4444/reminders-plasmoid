@@ -273,9 +273,9 @@ public:
     {
         QList<Reminder> all = m_items.values();
         std::stable_sort(all.begin(), all.end(), [](const Reminder &a, const Reminder &b) {
-            // Stopwatches go last, in the order they were started.
+            // Stopwatches go first, in the order they were started.
             if (a.stopwatch != b.stopwatch) {
-                return b.stopwatch;
+                return a.stopwatch;
             }
             return a.stopwatch ? a.since < b.since : a.due < b.due;
         });
@@ -348,12 +348,17 @@ public:
         return replace(*item);
     }
 
-    // Back to zero. A paused one stays paused.
+    // A repeating timer starts its current round again. A stopwatch goes back
+    // to zero, a paused one stays paused.
     QString reset(int id)
     {
         auto item = find(id);
+        if (item && item->every > 0 && !item->fired) {
+            item->due = afterRounds(*item, QDateTime::currentDateTime(), 1);
+            return replace(*item);
+        }
         if (!item || !item->stopwatch) {
-            return "No such stopwatch";
+            return "Nothing to reset";
         }
         item->due = item->since = QDateTime::currentDateTime();
         item->elapsed = item->elapsed < 0 ? -1 : 0;
@@ -526,6 +531,13 @@ private:
         schedule();
     }
 
+    static QDateTime afterRounds(const Reminder &item, const QDateTime &from, qint64 rounds)
+    {
+        // Whole days keep the hour across a DST change.
+        constexpr qint64 day = 86400000;
+        return item.every % day == 0 ? from.addDays(rounds * (item.every / day)) : from.addMSecs(rounds * item.every);
+    }
+
     // Rounds that ended while the computer was off or asleep count as well.
     static void nextRound(Reminder &item, const QDateTime &now)
     {
@@ -535,9 +547,7 @@ private:
             ended = item.rounds - item.round;
         }
         item.round += ended;
-        // Whole days keep the hour across a DST change.
-        constexpr qint64 day = 86400000;
-        item.due = item.every % day == 0 ? item.due.addDays(ended * (item.every / day)) : item.due.addMSecs(ended * item.every);
+        item.due = afterRounds(item, item.due, ended);
         if (!item.fired && item.due <= now) {
             item.due = now.addMSecs(item.every);
         }
@@ -1093,7 +1103,7 @@ public:
     }
 
 public Q_SLOTS:
-    // JSON, soonest first, stopwatches last. Times are in ms, "due" and "since"
+    // JSON, stopwatches, then the rest, soonest first. Times are in ms, "due" and "since"
     // are unix times:
     // [{"id", "name", "due", "noisy", "fired", "repeat" ("every 5m, 2/4" or ""),
     //   "stopwatch", "elapsed" (-1 when not paused), "since"}]
@@ -1146,7 +1156,7 @@ public Q_SLOTS:
         return m_reminders.setNoisy(id, noisy);
     }
 
-    // For stopwatches
+    // For stopwatches, Reset also for repeating timers
     QString SetPaused(int id, bool paused)
     {
         return m_reminders.setPaused(id, paused);

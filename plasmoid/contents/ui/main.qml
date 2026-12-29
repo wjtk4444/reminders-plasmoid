@@ -217,7 +217,9 @@ PlasmoidItem {
         }
         ++revision;
         updateUrgency();
-        toolTipSubText = list.length > 0 ? [list[0].name, describeWhen(list[0])].filter(text => text !== "").join(", ") : "No reminders";
+        // The next reminder, a stopwatch only when there is nothing else.
+        const next = list.find(item => !item.stopwatch) ?? list[0];
+        toolTipSubText = next ? [next.name, describeWhen(next)].filter(text => text !== "").join(", ") : "No reminders";
     }
 
     function pad(number) {
